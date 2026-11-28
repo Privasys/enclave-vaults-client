@@ -40,8 +40,7 @@ Each `Client` instance is a single RA-TLS session to one vault. The table names 
 | `Wrap` / `Unwrap` | AES-256-GCM with the sealed key; the vault generates the IV | Key policy (attested TEE or OIDC) |
 | `Sign` / `SignPrehash` (Go) | ECDSA P-256, over a message the vault hashes or a pre-computed digest | Key policy (attested TEE or OIDC) |
 | `Mac` | HMAC-SHA-256 | Key policy (attested TEE or OIDC) |
-| `UpdatePolicy` | Replace the policy; respects `Mutability` | Key policy |
-| `UpdatePolicyRaw` / `UpdatePolicyRawFrom` (Go) | Send a policy byte for byte (the stored form a binding v2 key needs); `...From` also binds the digest of the policy it replaces | Key policy |
+| `UpdatePolicyRawFrom` (Go) | Replace the policy, sent byte for byte in the vault's stored form, naming the digest of the policy it replaces (`update_policy_from`, the only policy update a vault takes); respects `Mutability` | Key policy |
 | `GetPolicy` / `GetPolicyRaw` (Go) | The current policy + `policy_version` (raw: exactly as the vault serialised it) | Key principals |
 | `CanonicalisePolicy` / `CanonicalPolicy` (Go) | A policy's digest, and its stored form | None |
 | `GetVaultIdentity` (Go) | The vault's member id, billing id, MRENCLAVE, quote and capabilities; refused unless the connection pinned an MRENCLAVE | None |
@@ -173,7 +172,7 @@ Helpers: `vault.ShamirSplit(secret, threshold, n)` / `vault.ShamirReconstruct(sh
 
 ## vaultprobe
 
-`vaultprobe` ([`go/cmd/vaultprobe`](go/cmd/vaultprobe/)) reads keys on every member of a constellation, one member at a time, for an independent view of what each vault holds. Per member and handle it prints `GetKeyInfo` (or the tombstone of a deleted key), the raw policy's version and SHA-256, and the audit log. With `-rules` it also prints each key's operation rules (ops, principal references, conditions); with `-tees`, the number of TEE principals with a SHA-256 per entry and of the operation rules; `-export-proof` presents one policy-change approval to `ExportKey` on each member and reports that every vault refuses it, and `-refuse` checks that each vault refuses a policy update not sent in stored form.
+`vaultprobe` ([`go/cmd/vaultprobe`](go/cmd/vaultprobe/)) reads keys on every member of a constellation, one member at a time, for an independent view of what each vault holds. Per member and handle it prints `GetKeyInfo` (or the tombstone of a deleted key), the raw policy's version and SHA-256, and the audit log. With `-rules` it also prints each key's operation rules (ops, principal references, conditions); with `-tees`, the number of TEE principals with a SHA-256 per entry and of the operation rules; `-refuse` checks that each vault refuses a policy update not sent in stored form.
 
 It holds no sign-in code and stores nothing: the two bearers (the key owner's for the vault audience, then one for the attestation server) are read from standard input, one per line, and kept in memory only. CI builds and publishes it on `vaultprobe-v*` tags (Windows and Linux binaries with `SHA256SUMS`).
 

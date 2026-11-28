@@ -252,16 +252,17 @@ func TestApprovalRequestsCarryTheBindingMembers(t *testing.T) {
 	}
 }
 
-func TestUpdatePolicyRawSendsThePolicyAsGiven(t *testing.T) {
+func TestUpdatePolicyRawFromSendsThePolicyAsGiven(t *testing.T) {
 	// Fields in a non-struct order, one known field left out: the vault must
 	// receive exactly these, so its digest is the one the owner approved.
 	policy := json.RawMessage(`{"operations": [], "lifecycle": {"ttl_seconds": 0}}`)
+	pd := strings.Repeat("c", 64)
 	c := &Client{opts: DialOptions{BindingMembers: []string{memberA}}}
-	raw, err := c.updatePolicyRawPayload("h", policy)
+	raw, err := c.updatePolicyRawFromPayload("h", policy, pd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"UpdatePolicy":{"handle":"h","new_policy":{"operations":[],"lifecycle":{"ttl_seconds":0}},"binding":{"members":["` + memberA + `"]}}}`
+	want := `{"UpdatePolicy":{"handle":"h","new_policy":{"operations":[],"lifecycle":{"ttl_seconds":0}},"binding":{"members":["` + memberA + `"],"replaced_pd":"` + pd + `"}}}`
 	if string(raw) != want {
 		t.Fatalf("got  %s\nwant %s", raw, want)
 	}

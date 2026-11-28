@@ -490,7 +490,6 @@ type vaultRequest struct {
 	CreateKey             *createKeyReq             `json:"CreateKey,omitempty"`
 	ExportKey             *handleApprovalsReq       `json:"ExportKey,omitempty"`
 	DeleteKey             *handleApprovalsReq       `json:"DeleteKey,omitempty"`
-	UpdatePolicy          *updatePolicyReq          `json:"UpdatePolicy,omitempty"`
 	GetPolicy             *handleReq                `json:"GetPolicy,omitempty"`
 	GetKeyInfo            *handleReq                `json:"GetKeyInfo,omitempty"`
 	ListKeys              bool                      `json:"-"`
@@ -559,13 +558,7 @@ type handleApprovalsReq struct {
 	Binding *bindingMembers `json:"binding,omitempty"`
 }
 
-type updatePolicyReq struct {
-	Handle    string          `json:"handle"`
-	NewPolicy KeyPolicy       `json:"new_policy"`
-	Binding   *bindingMembers `json:"binding,omitempty"`
-}
-
-// updatePolicyRawReq is updatePolicyReq with the policy as raw JSON.
+// updatePolicyRawReq is the UpdatePolicy request, the policy as raw JSON.
 type updatePolicyRawReq struct {
 	Handle    string          `json:"handle"`
 	NewPolicy json.RawMessage `json:"new_policy"`
@@ -933,20 +926,6 @@ func (c *Client) DeleteKey(ctx context.Context, handle string) error {
 	return nil
 }
 
-// UpdatePolicy replaces the policy on an existing key.
-func (c *Client) UpdatePolicy(ctx context.Context, handle string, newPolicy KeyPolicy) (uint32, error) {
-	resp, err := c.call(ctx, vaultRequest{UpdatePolicy: &updatePolicyReq{
-		Handle: handle, NewPolicy: newPolicy, Binding: c.bindingMembers(),
-	}})
-	if err != nil {
-		return 0, err
-	}
-	if resp.PolicyUpdated == nil {
-		return 0, ErrUnexpectedResponse
-	}
-	return resp.PolicyUpdated.PolicyVersion, nil
-}
-
 // DeleteKeyAfter deletes the old key of a migration, a rotation or an
 // upgrade under a delete_after approval (binding v2). The vault refuses it
 // until the successor has succeeded, where it can see it. The request names
@@ -988,33 +967,15 @@ func (c *Client) deleteKeyAfterPayload(handle, successor, successorTarget string
 	}{handle, c.bindingMembers(), deleteAfter{successor, successorTarget}}})
 }
 
-// UpdatePolicyRaw replaces the policy on an existing key with newPolicy as
-// given, never re-serialised: a binding v2 update_policy approval binds the
-// digest of the policy JSON the owner was shown (PD, binding v2), so the
-// request must carry that JSON, with exactly its fields. The bytes are
-// compacted on the wire, which the digest (over the JCS form) does not see.
-func (c *Client) UpdatePolicyRaw(ctx context.Context, handle string, newPolicy json.RawMessage) (uint32, error) {
-	if !json.Valid(newPolicy) {
-		return 0, errors.New("update policy: new policy is not valid JSON")
-	}
-	payload, err := c.updatePolicyRawPayload(handle, newPolicy)
-	if err != nil {
-		return 0, fmt.Errorf("marshal request: %w", err)
-	}
-	resp, err := c.callRaw(ctx, payload)
-	if err != nil {
-		return 0, err
-	}
-	if resp.PolicyUpdated == nil {
-		return 0, ErrUnexpectedResponse
-	}
-	return resp.PolicyUpdated.PolicyVersion, nil
-}
-
-// UpdatePolicyRawFrom is UpdatePolicyRaw approved as update_policy_from: the
-// approval also binds replacedPD, PD of the policy being replaced as
-// GetPolicyRaw returns it. The vault refuses it if its policy has another
-// digest. Needs DialOptions.BindingMembers.
+// UpdatePolicyRawFrom replaces the policy on an existing key, as
+// update_policy_from: the only policy update a vault takes, with or without an
+// approval. The request names replacedPD, PD of the policy being replaced as
+// GetPolicyRaw returns it, and the vault refuses it if its policy has another
+// digest. newPolicy is sent as given, never re-serialised: a binding v2
+// approval binds the digest of the policy JSON the owner was shown, so the
+// request must carry that JSON, with exactly its fields (compacted on the wire,
+// which the digest over the JCS form does not see). Needs
+// DialOptions.BindingMembers.
 func (c *Client) UpdatePolicyRawFrom(ctx context.Context, handle string, newPolicy json.RawMessage, replacedPD string) (uint32, error) {
 	if !json.Valid(newPolicy) {
 		return 0, errors.New("update policy: new policy is not valid JSON")
@@ -1036,21 +997,14 @@ func (c *Client) UpdatePolicyRawFrom(ctx context.Context, handle string, newPoli
 	return resp.PolicyUpdated.PolicyVersion, nil
 }
 
-func (c *Client) updatePolicyRawPayload(handle string, newPolicy json.RawMessage) ([]byte, error) {
-	return c.updatePolicyRawFromPayload(handle, newPolicy, "")
-}
-
-// updatePolicyRawFromPayload is the UpdatePolicy request; a non-empty
-// replacedPD makes it an update_policy_from, which also binds the policy it
-// replaces.
+// updatePolicyRawFromPayload is the UpdatePolicy request, an
+// update_policy_from naming the policy it replaces.
 func (c *Client) updatePolicyRawFromPayload(handle string, newPolicy json.RawMessage, replacedPD string) ([]byte, error) {
 	b := c.bindingMembers()
-	if replacedPD != "" {
-		if b == nil {
-			return nil, errors.New("update_policy_from needs a binding v2 member set")
-		}
-		b.ReplacedPD = replacedPD
+	if b == nil {
+		return nil, errors.New("update_policy_from needs a binding v2 member set")
 	}
+	b.ReplacedPD = replacedPD
 	return json.Marshal(map[string]updatePolicyRawReq{"UpdatePolicy": {
 		Handle: handle, NewPolicy: newPolicy, Binding: b,
 	}})
@@ -1450,28 +1404,9 @@ func (con *Constellation) GetPolicy(ctx context.Context, handle string) ([]Endpo
 	})
 }
 
-// UpdatePolicy fans a policy replacement out to every live vault. The policy is replicated, so it must land on all
-// vaults; partial failures are surfaced verbatim per vault.
-func (con *Constellation) UpdatePolicy(ctx context.Context, handle string,
-	newPolicy KeyPolicy) ([]EndpointResult, error) {
-	return con.forEach(ctx, func(c *Client) (EndpointResult, error) {
-		ver, err := c.UpdatePolicy(ctx, handle, newPolicy)
-		return EndpointResult{PolicyVersion: ver}, err
-	})
-}
-
-// UpdatePolicyRaw fans a raw policy replacement out to every live vault (see
-// Client.UpdatePolicyRaw).
-func (con *Constellation) UpdatePolicyRaw(ctx context.Context, handle string,
-	newPolicy json.RawMessage) ([]EndpointResult, error) {
-	return con.forEach(ctx, func(c *Client) (EndpointResult, error) {
-		ver, err := c.UpdatePolicyRaw(ctx, handle, newPolicy)
-		return EndpointResult{PolicyVersion: ver}, err
-	})
-}
-
 // UpdatePolicyRawFrom sends an update_policy_from to every vault (see
-// Client.UpdatePolicyRawFrom).
+// Client.UpdatePolicyRawFrom). The policy is replicated, so it must land on
+// all vaults; partial failures are surfaced verbatim per vault.
 func (con *Constellation) UpdatePolicyRawFrom(ctx context.Context, handle string, newPolicy json.RawMessage,
 	replacedPD string) ([]EndpointResult, error) {
 	return con.forEach(ctx, func(c *Client) (EndpointResult, error) {

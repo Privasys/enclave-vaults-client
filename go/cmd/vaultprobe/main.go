@@ -3,9 +3,8 @@
 
 // Command vaultprobe reads keys on EVERY member of a vault constellation, one
 // member at a time, for an independent view of what each vault holds. It is
-// read only, except for two optional checks: -refuse sends one policy update
-// the vaults must refuse, and -export-proof presents one rules-change approval
-// to ExportKey, which the vaults must refuse.
+// read only, except for one optional check: -refuse sends one policy update
+// the vaults must refuse.
 //
 // It holds no sign-in code and stores nothing. The two bearers are read from
 // standard input, one per line, and kept in memory only:
@@ -24,8 +23,9 @@
 // also prints the key's operation rules: each rule's ops, principal references
 // and conditions, nothing else of the policy. With -refuse,
 // it sends the named key's own policy with one default left out (the owner's
-// empty required_roles: the same policy, not in the vault's stored form), with
-// NO approval, to each member, and checks that the vault refuses it before
+// empty required_roles: the same policy, not in the vault's stored form), as an
+// update_policy_from naming the key's current policy, with NO approval, to
+// each member, and checks that the vault refuses it before
 // anything else and that the policy version is unchanged: a vault takes a
 // policy update only in its stored form.
 package main
@@ -55,10 +55,6 @@ const notStoredForm = "new_policy is not in the vault's stored form"
 // operations block (-tees).
 var showRules, showTees bool
 
-// The export proof (-export-proof): the key, the identity provider and the
-// audience the approval is issued for.
-var exportProofHandle, idpIssuer, vaultAudience string
-
 type handles []string
 
 func (h *handles) String() string     { return strings.Join(*h, ",") }
@@ -73,15 +69,11 @@ func main() {
 		refuse  = flag.String("refuse", "", "run the stored-form refusal check on this handle")
 		rules   = flag.Bool("rules", false, "also print each key's operation rules (ops, principal references, conditions)")
 		tees    = flag.Bool("tees", false, "also print the number of TEE principals, a SHA-256 per entry and the SHA-256 of the operation rules (no measurements)")
-		proof   = flag.String("export-proof", "", "ask ONE rules-change approval for this key and present it to ExportKey on each member; prints only refused or EXPORTED with a SHA-256")
-		issuer  = flag.String("issuer", "https://privasys.id", "identity provider (export proof only)")
-		aud     = flag.String("audience", "", "the vaults' bearer audience the approval is issued for (required with -export-proof)")
 		hs      handles
 	)
 	flag.Var(&hs, "handle", "a key handle to read (repeatable)")
 	flag.Parse()
 	showRules, showTees = *rules, *tees
-	exportProofHandle, idpIssuer, vaultAudience = *proof, *issuer, *aud
 	if err := run(*mre, *members, *attURL, *tcb, *refuse, hs); err != nil {
 		fmt.Fprintln(os.Stderr, "vaultprobe:", err)
 		os.Exit(1)
@@ -94,11 +86,8 @@ func run(mre, members, attURL, tcb, refuse string, hs []string) error {
 		return errors.New("-mrenclave must be 64 hex digits")
 	}
 	eps := splitList(members)
-	if len(eps) == 0 || (len(hs) == 0 && refuse == "" && exportProofHandle == "") {
-		return errors.New("need -members and at least one -handle, -refuse or -export-proof")
-	}
-	if exportProofHandle != "" && vaultAudience == "" {
-		return errors.New("-export-proof needs -audience: the vaults' bearer audience the approval is issued for")
+	if len(eps) == 0 || (len(hs) == 0 && refuse == "") {
+		return errors.New("need -members and at least one -handle or -refuse")
 	}
 	owner, att, err := readBearers(bufio.NewReader(os.Stdin))
 	if err != nil {
@@ -118,10 +107,6 @@ func run(mre, members, attURL, tcb, refuse string, hs []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	fmt.Println("vaultprobe at", time.Now().UTC().Format(time.RFC3339))
-	if exportProofHandle != "" {
-		// Alone: no other reads or checks in the same run.
-		return exportProof(ctx, eps, policy, owner, idpIssuer, vaultAudience, exportProofHandle)
-	}
 	failed := false
 	for _, ep := range eps {
 		c, err := vault.Dial(ctx, vault.VaultRegistration{ID: ep, Endpoint: ep, Status: "probe"},
@@ -135,7 +120,7 @@ func run(mre, members, attURL, tcb, refuse string, hs []string) error {
 		for _, h := range hs {
 			readKey(ctx, c, h)
 		}
-		if refuse != "" && !refusalCheck(ctx, c, refuse) {
+		if refuse != "" && !refusalCheck(ctx, c, ep, policy, owner, refuse) {
 			failed = true
 		}
 		c.Close()
@@ -221,10 +206,13 @@ func readKey(ctx context.Context, c *vault.Client, h string) {
 }
 
 // refusalCheck sends the key's own policy, not in stored form, with no
-// approval, and reports whether the vault refused it as not in its stored form
-// and left the policy unchanged. A key whose rules do not allow the check
-// fails it: nothing is sent, and the run fails.
-func refusalCheck(ctx context.Context, c *vault.Client, h string) bool {
+// approval, as an update_policy_from naming the key's current policy, and
+// reports whether the vault refused it as not in its stored form and left the
+// policy unchanged. A key whose rules do not allow the check fails it: nothing
+// is sent, and the run fails. The request goes over a second connection to the
+// same member, whose binding names that member as the attested connection
+// states it (the vault refuses a policy update without a binding).
+func refusalCheck(ctx context.Context, c *vault.Client, ep string, policy *ratls.VerificationPolicy, owner, h string) bool {
 	fmt.Printf("  -- refusal check on %s\n", h)
 	raw, before, err := c.GetPolicyRaw(ctx, h)
 	if err != nil {
@@ -236,7 +224,24 @@ func refusalCheck(ctx context.Context, c *vault.Client, h string) bool {
 		fmt.Printf("     FAIL (nothing sent): %v\n", err)
 		return false
 	}
-	_, uerr := c.UpdatePolicyRaw(ctx, h, terse)
+	pd, err := vault.PolicyDigestJSON(raw)
+	if err != nil {
+		fmt.Printf("     FAIL (nothing sent): policy digest: %v\n", err)
+		return false
+	}
+	id, err := c.GetVaultIdentity(ctx)
+	if err != nil {
+		fmt.Printf("     FAIL (nothing sent): vault identity: %v\n", err)
+		return false
+	}
+	uc, err := vault.Dial(ctx, vault.VaultRegistration{ID: ep, Endpoint: ep, Status: "probe"},
+		vault.DialOptions{AuthToken: vault.StaticToken(owner), VaultPolicy: policy, BindingMembers: []string{id.MemberID}})
+	if err != nil {
+		fmt.Printf("     FAIL (nothing sent): dial: %v\n", err)
+		return false
+	}
+	_, uerr := uc.UpdatePolicyRawFrom(ctx, h, terse, pd)
+	uc.Close()
 	_, after, rerr := c.GetPolicyRaw(ctx, h)
 	ok := uerr != nil && strings.Contains(uerr.Error(), notStoredForm) && rerr == nil && after == before
 	verdict := "FAIL"
