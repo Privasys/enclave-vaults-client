@@ -413,12 +413,20 @@ enum VaultRequest<'a> {
         /// IdP-issued key-creation grant (JWT) carrying owner, scope, key
         /// type, exportable flag and policy.
         grant: &'a str,
+        /// The owner's create approval, for a name re-created after a
+        /// delete: the bearer is the owner's step-up; this names the members.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        binding: Option<Members>,
     },
     ExportKey {
         handle: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        binding: Option<Members>,
     },
     DeleteKey {
         handle: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        binding: Option<Members>,
     },
     /// Always an `update_policy_from`: the vault refuses an update that does
     /// not name the policy it replaces.
@@ -474,6 +482,8 @@ enum VaultRequest<'a> {
     PromotePendingProfile {
         handle: &'a str,
         pending_id: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        binding: Option<Members>,
     },
     RevokePendingProfile {
         handle: &'a str,
@@ -481,8 +491,15 @@ enum VaultRequest<'a> {
     },
 }
 
-/// The request's part of a binding v2: the members it names, sorted, and for
-/// `update_policy_from` the digest of the policy replaced.
+/// The request's part of a binding v2 on an approval-gated operation: the
+/// members it names, sorted.
+#[derive(Debug, Serialize)]
+struct Members {
+    members: Vec<String>,
+}
+
+/// The request's part of a binding v2 on `update_policy_from`: the members it
+/// names, sorted, and the digest of the policy replaced.
 #[derive(Debug, Serialize)]
 struct BindingRequest {
     members: Vec<String>,
@@ -767,6 +784,7 @@ impl Client {
             handle,
             material_b64: URL_SAFE_NO_PAD.encode(material),
             grant,
+            binding: self.members(),
         })?;
         match resp {
             VaultResponse::KeyCreated { expires_at, .. } => Ok(expires_at),
@@ -777,7 +795,10 @@ impl Client {
     /// Export raw key material (only when `exportable` and the policy
     /// grants `ExportKey` to the caller).
     pub fn export_key(&self, handle: &str) -> Result<Vec<u8>> {
-        match self.call(&VaultRequest::ExportKey { handle })? {
+        match self.call(&VaultRequest::ExportKey {
+            handle,
+            binding: self.members(),
+        })? {
             VaultResponse::KeyMaterial { material, .. } => Ok(material),
             _ => Err(Error::UnexpectedResponse),
         }
@@ -785,7 +806,10 @@ impl Client {
 
     /// Delete a key and its policy.
     pub fn delete_key(&self, handle: &str) -> Result<()> {
-        match self.call(&VaultRequest::DeleteKey { handle })? {
+        match self.call(&VaultRequest::DeleteKey {
+            handle,
+            binding: self.members(),
+        })? {
             VaultResponse::KeyDeleted => Ok(()),
             _ => Err(Error::UnexpectedResponse),
         }
@@ -816,6 +840,18 @@ impl Client {
             VaultResponse::PolicyUpdated { policy_version } => Ok(policy_version),
             _ => Err(Error::UnexpectedResponse),
         }
+    }
+
+    /// The member set an approval-gated request names, sorted; `None` (the
+    /// field left out) when [`DialOptions::binding_members`] is empty, as the
+    /// Go client does.
+    fn members(&self) -> Option<Members> {
+        if self.opts.binding_members.is_empty() {
+            return None;
+        }
+        let mut members = self.opts.binding_members.clone();
+        members.sort();
+        Some(Members { members })
     }
 
     fn binding_request(&self, replaced_pd: &str) -> Result<BindingRequest> {
@@ -1040,7 +1076,11 @@ impl Client {
     /// Promote a pending profile into `principals.tees`. Returns the new
     /// `policy_version`.
     pub fn promote_pending_profile(&self, handle: &str, pending_id: u32) -> Result<u32> {
-        match self.call(&VaultRequest::PromotePendingProfile { handle, pending_id })? {
+        match self.call(&VaultRequest::PromotePendingProfile {
+            handle,
+            pending_id,
+            binding: self.members(),
+        })? {
             VaultResponse::PendingProfilePromoted { policy_version } => Ok(policy_version),
             _ => Err(Error::UnexpectedResponse),
         }
@@ -1334,6 +1374,46 @@ mod tests {
             format!(
                 r#"{{"UpdatePolicy":{{"handle":"h","new_policy":{{"operations":[]}},"binding":{{"members":["{a}","{b}"],"replaced_pd":"{pd}"}}}}}}"#
             )
+        );
+    }
+
+    // Approval-gated requests name the members, sorted, as the Go client does,
+    // and leave the binding out when no member set is configured.
+    #[test]
+    fn approval_gated_requests_name_the_members() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let c = offline_client(&[&b, &a]);
+        let with = |r: &VaultRequest<'_>| serde_json::to_string(r).unwrap();
+        let m = format!(r#""binding":{{"members":["{a}","{b}"]}}"#);
+        assert_eq!(
+            with(&VaultRequest::DeleteKey {
+                handle: "h",
+                binding: c.members()
+            }),
+            format!(r#"{{"DeleteKey":{{"handle":"h",{m}}}}}"#)
+        );
+        assert_eq!(
+            with(&VaultRequest::ExportKey {
+                handle: "h",
+                binding: c.members()
+            }),
+            format!(r#"{{"ExportKey":{{"handle":"h",{m}}}}}"#)
+        );
+        assert_eq!(
+            with(&VaultRequest::PromotePendingProfile {
+                handle: "h",
+                pending_id: 3,
+                binding: c.members()
+            }),
+            format!(r#"{{"PromotePendingProfile":{{"handle":"h","pending_id":3,{m}}}}}"#)
+        );
+        let none = offline_client(&[]);
+        assert_eq!(
+            with(&VaultRequest::DeleteKey {
+                handle: "h",
+                binding: none.members()
+            }),
+            r#"{"DeleteKey":{"handle":"h"}}"#
         );
     }
 
