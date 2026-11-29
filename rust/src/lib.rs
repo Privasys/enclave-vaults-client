@@ -13,5 +13,6 @@
 //!
 //! See the [`client`] module documentation for end-to-end examples.
 
+pub mod binding_v2;
 pub mod client;
 pub mod shamir;

@@ -420,9 +420,12 @@ enum VaultRequest<'a> {
     DeleteKey {
         handle: &'a str,
     },
+    /// Always an `update_policy_from`: the vault refuses an update that does
+    /// not name the policy it replaces.
     UpdatePolicy {
         handle: &'a str,
-        new_policy: &'a KeyPolicy,
+        new_policy: &'a serde_json::Value,
+        binding: BindingRequest,
     },
     GetPolicy {
         handle: &'a str,
@@ -476,6 +479,14 @@ enum VaultRequest<'a> {
         handle: &'a str,
         pending_id: u32,
     },
+}
+
+/// The request's part of a binding v2: the members it names, sorted, and for
+/// `update_policy_from` the digest of the policy replaced.
+#[derive(Debug, Serialize)]
+struct BindingRequest {
+    members: Vec<String>,
+    replaced_pd: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -589,6 +600,13 @@ pub struct DialOptions {
     /// reconnects, hence `Arc`. `None` leaves the dial server-auth only
     /// (a vault that requires client evidence then refuses the session).
     pub client_evidence: Option<ClientEvidenceProvider>,
+
+    /// The constellation's member ids (binding v2), named by every request
+    /// that carries a binding, such as [`Client::update_policy_from`]. Read
+    /// them with [`Client::get_vault_identity`] from each member over a
+    /// connection that pins the MRENCLAVE. Empty: such requests are refused
+    /// before anything is sent.
+    pub binding_members: Vec<String>,
 }
 
 /// Shareable evidence source for the mutual RA-TLS v2 leg (see
@@ -606,6 +624,7 @@ impl Default for DialOptions {
             client_cert_der: None,
             client_key_pkcs8: None,
             client_evidence: None,
+            binding_members: Vec::new(),
         }
     }
 }
@@ -685,37 +704,53 @@ impl Client {
     fn call(&self, req: &VaultRequest<'_>) -> Result<VaultResponse> {
         let payload =
             serde_json::to_vec(req).map_err(|e| Error::Codec(format!("serialise: {e}")))?;
+        decode_response(&self.send(&payload)?)
+    }
 
+    /// Send a request and return the response's `variant` as raw JSON, for
+    /// answers the typed `VaultResponse` would reshape (a policy exactly as
+    /// the vault serialised it).
+    fn call_raw(&self, payload: &[u8], variant: &str) -> Result<serde_json::Value> {
+        let body = self.send(payload)?;
+        let mut v: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|e| Error::Codec(format!("parse response: {e}")))?;
+        if let Some(e) = v.get("Error") {
+            return Err(Error::Vault(e.as_str().unwrap_or_default().to_string()));
+        }
+        v.get_mut(variant)
+            .map(serde_json::Value::take)
+            .ok_or(Error::UnexpectedResponse)
+    }
+
+    /// Send a payload and return the response body. Retries once on
+    /// transport failure with a fresh connection.
+    fn send(&self, payload: &[u8]) -> Result<Vec<u8>> {
         let token = match &self.opts.auth {
             Some(src) => src.token()?,
             None => None,
         };
         let token_ref = token.as_deref();
 
-        let body = {
-            let mut guard = self.conn.lock().unwrap();
-            if guard.is_none() {
-                *guard = Some(self.open_connection()?);
-            }
+        let mut guard = self.conn.lock().unwrap();
+        if guard.is_none() {
+            *guard = Some(self.open_connection()?);
+        }
 
-            let first_err = match guard.as_mut().unwrap().send_data(&payload, token_ref) {
-                Ok(b) => return decode_response(&b),
-                Err(e) => e,
-            };
-
-            // Retry once on transport error with a fresh connection.
-            *guard = None;
-            *guard = Some(self.open_connection().map_err(|e| {
-                Error::Transport(format!("send failed ({first_err}); reconnect failed: {e}"))
-            })?);
-            guard
-                .as_mut()
-                .unwrap()
-                .send_data(&payload, token_ref)
-                .map_err(|e| Error::Transport(format!("send: {e}")))?
+        let first_err = match guard.as_mut().unwrap().send_data(payload, token_ref) {
+            Ok(b) => return Ok(b),
+            Err(e) => e,
         };
 
-        decode_response(&body)
+        // Retry once on transport error with a fresh connection.
+        *guard = None;
+        *guard = Some(self.open_connection().map_err(|e| {
+            Error::Transport(format!("send failed ({first_err}); reconnect failed: {e}"))
+        })?);
+        guard
+            .as_mut()
+            .unwrap()
+            .send_data(payload, token_ref)
+            .map_err(|e| Error::Transport(format!("send: {e}")))
     }
 
     // -------------------------------------------------------------------
@@ -756,13 +791,123 @@ impl Client {
         }
     }
 
-    /// Replace the policy on an existing key. Returns the new
+    /// Replace the policy on an existing key, as `update_policy_from`: the
+    /// only policy update a vault takes, with or without an approval.
+    /// `replaced_pd` is [`policy_digest`](crate::binding_v2::policy_digest)
+    /// of the policy being replaced as [`Client::get_policy_raw`] returns it;
+    /// the vault refuses the update if its policy has another digest.
+    /// `new_policy` must be in the vault's stored form, as
+    /// [`Client::canonical_policy`] returns it, or the vault refuses it.
+    /// When the key's rule asks for an approval, the bearer is that approval.
+    /// Needs [`DialOptions::binding_members`]. Returns the new
     /// `policy_version`.
-    pub fn update_policy(&self, handle: &str, new_policy: &KeyPolicy) -> Result<u32> {
-        match self.call(&VaultRequest::UpdatePolicy { handle, new_policy })? {
+    pub fn update_policy_from(
+        &self,
+        handle: &str,
+        new_policy: &serde_json::Value,
+        replaced_pd: &str,
+    ) -> Result<u32> {
+        let binding = self.binding_request(replaced_pd)?;
+        match self.call(&VaultRequest::UpdatePolicy {
+            handle,
+            new_policy,
+            binding,
+        })? {
             VaultResponse::PolicyUpdated { policy_version } => Ok(policy_version),
             _ => Err(Error::UnexpectedResponse),
         }
+    }
+
+    fn binding_request(&self, replaced_pd: &str) -> Result<BindingRequest> {
+        if self.opts.binding_members.is_empty() {
+            return Err(Error::Config(
+                "update_policy_from needs a binding v2 member set (DialOptions::binding_members)"
+                    .into(),
+            ));
+        }
+        if !crate::binding_v2::is_lower_hex64(replaced_pd) {
+            return Err(Error::Config(
+                "update_policy_from: the replaced policy digest must be 64 lowercase hex digits"
+                    .into(),
+            ));
+        }
+        let mut members = self.opts.binding_members.clone();
+        members.sort();
+        Ok(BindingRequest {
+            members,
+            replaced_pd: replaced_pd.to_string(),
+        })
+    }
+
+    /// Read a key's policy exactly as the vault serialised it, with its
+    /// version: what [`Client::update_policy_from`] names by its digest.
+    pub fn get_policy_raw(&self, handle: &str) -> Result<(serde_json::Value, u32)> {
+        let payload = serde_json::to_vec(&VaultRequest::GetPolicy { handle })
+            .map_err(|e| Error::Codec(format!("serialise: {e}")))?;
+        let mut p = self.call_raw(&payload, "Policy")?;
+        let version = p
+            .get("policy_version")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or(Error::UnexpectedResponse)?;
+        match p.get_mut("policy").map(serde_json::Value::take) {
+            Some(policy) if policy.is_object() => Ok((policy, version)),
+            _ => Err(Error::UnexpectedResponse),
+        }
+    }
+
+    /// The vault's verdict on a policy, storing nothing: the policy as the
+    /// vault would store it (the form [`Client::update_policy_from`] must
+    /// send) and its digest, or the vault's refusal. Unauthenticated.
+    pub fn canonical_policy(
+        &self,
+        policy: &serde_json::Value,
+    ) -> Result<(serde_json::Value, String)> {
+        let payload =
+            serde_json::to_vec(&serde_json::json!({ "CanonicalisePolicy": { "policy": policy } }))
+                .map_err(|e| Error::Codec(format!("serialise: {e}")))?;
+        let mut c = self.call_raw(&payload, "CanonicalPolicy")?;
+        let pd = c
+            .get("pd")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        match c.get_mut("policy").map(serde_json::Value::take) {
+            Some(policy) if policy.is_object() && !pd.is_empty() => Ok((policy, pd)),
+            _ => Err(Error::UnexpectedResponse),
+        }
+    }
+
+    /// Read the vault's identity: its member id (for
+    /// [`DialOptions::binding_members`]), billing id and capabilities.
+    ///
+    /// The identity may be trusted only because it came over this RA-TLS
+    /// connection, and only when the connection pinned an expected MRENCLAVE
+    /// (`DialOptions::vault_policy`): it is refused otherwise, and refused if
+    /// it names another MRENCLAVE or does not agree with itself.
+    pub fn get_vault_identity(&self) -> Result<crate::binding_v2::VaultIdentity> {
+        let pinned = self
+            .opts
+            .vault_policy
+            .as_ref()
+            .and_then(|p| p.mr_enclave)
+            .ok_or_else(|| {
+                Error::Config(
+                    "vault identity: the connection does not pin an MRENCLAVE, so the vault's identity cannot be trusted"
+                        .into(),
+                )
+            })?;
+        let id: crate::binding_v2::VaultIdentity =
+            serde_json::from_value(self.call_raw(br#""GetVaultIdentity""#, "VaultIdentity")?)
+                .map_err(|e| Error::Codec(format!("vault identity: {e}")))?;
+        id.check_consistent()?;
+        if id.mrenclave.to_ascii_lowercase() != crate::binding_v2::hex(&pinned) {
+            return Err(Error::Codec(
+                "vault identity: the identity names another MRENCLAVE than the attested connection"
+                    .into(),
+            ));
+        }
+        Ok(id)
     }
 
     /// Read the current policy + version for a key.
@@ -1151,6 +1296,64 @@ impl Constellation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn offline_client(members: &[&str]) -> Client {
+        Client {
+            registration: VaultRegistration {
+                id: "v".into(),
+                endpoint: "127.0.0.1:1".into(),
+                mrenclave: String::new(),
+                mrsigner: String::new(),
+                registered_at: String::new(),
+                last_heartbeat: String::new(),
+                status: String::new(),
+            },
+            opts: DialOptions {
+                binding_members: members.iter().map(|m| m.to_string()).collect(),
+                ..DialOptions::default()
+            },
+            conn: Mutex::new(None),
+        }
+    }
+
+    // The same request the Go client sends (TestUpdatePolicyRawFromSendsReplacedPD):
+    // the members sorted, the replaced digest, the policy as given.
+    #[test]
+    fn update_policy_from_names_members_and_the_replaced_policy() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let c = offline_client(&[&b, &a]);
+        let pd = "c".repeat(64);
+        let policy = serde_json::json!({"operations": []});
+        let req = VaultRequest::UpdatePolicy {
+            handle: "h",
+            new_policy: &policy,
+            binding: c.binding_request(&pd).unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_string(&req).unwrap(),
+            format!(
+                r#"{{"UpdatePolicy":{{"handle":"h","new_policy":{{"operations":[]}},"binding":{{"members":["{a}","{b}"],"replaced_pd":"{pd}"}}}}}}"#
+            )
+        );
+    }
+
+    #[test]
+    fn update_policy_from_is_refused_before_sending() {
+        let pd = "c".repeat(64);
+        assert!(matches!(
+            offline_client(&[]).binding_request(&pd),
+            Err(Error::Config(_))
+        ));
+        let c = offline_client(&["m"]);
+        for bad in ["", "C".repeat(64).as_str(), &"c".repeat(63)] {
+            assert!(
+                matches!(c.binding_request(bad), Err(Error::Config(_))),
+                "{bad:?}"
+            );
+        }
+        // No MRENCLAVE pinned: the identity is not even asked for.
+        assert!(matches!(c.get_vault_identity(), Err(Error::Config(_))));
+    }
 
     // A policy as a current vault returns it: a binding v2 step-up and an
     // explicit "approval".
