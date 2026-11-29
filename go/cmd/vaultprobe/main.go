@@ -55,6 +55,9 @@ const notStoredForm = "new_policy is not in the vault's stored form"
 // operations block (-tees).
 var showRules, showTees bool
 
+// holderID: a holder whose record to read on each member (-holder).
+var holderID string
+
 type handles []string
 
 func (h *handles) String() string     { return strings.Join(*h, ",") }
@@ -67,6 +70,7 @@ func main() {
 		attURL  = flag.String("attestation-server", "https://as.privasys.org/verify", "quote verification endpoint")
 		tcb     = flag.String("tcb", "ConfigurationAndSWHardeningNeeded", "comma-separated acceptable TCB statuses")
 		refuse  = flag.String("refuse", "", "run the stored-form refusal check on this handle")
+		holder  = flag.String("holder", "", "also read this holder_id's record on each member: head and statement count")
 		rules   = flag.Bool("rules", false, "also print each key's operation rules (ops, principal references, conditions)")
 		tees    = flag.Bool("tees", false, "also print the number of TEE principals, a SHA-256 per entry and the SHA-256 of the operation rules (no measurements)")
 		hs      handles
@@ -74,6 +78,7 @@ func main() {
 	flag.Var(&hs, "handle", "a key handle to read (repeatable)")
 	flag.Parse()
 	showRules, showTees = *rules, *tees
+	holderID = *holder
 	if err := run(*mre, *members, *attURL, *tcb, *refuse, hs); err != nil {
 		fmt.Fprintln(os.Stderr, "vaultprobe:", err)
 		os.Exit(1)
@@ -86,8 +91,8 @@ func run(mre, members, attURL, tcb, refuse string, hs []string) error {
 		return errors.New("-mrenclave must be 64 hex digits")
 	}
 	eps := splitList(members)
-	if len(eps) == 0 || (len(hs) == 0 && refuse == "") {
-		return errors.New("need -members and at least one -handle or -refuse")
+	if len(eps) == 0 || (len(hs) == 0 && refuse == "" && holderID == "") {
+		return errors.New("need -members and at least one -handle, -refuse or -holder")
 	}
 	owner, att, err := readBearers(bufio.NewReader(os.Stdin))
 	if err != nil {
@@ -119,6 +124,9 @@ func run(mre, members, attURL, tcb, refuse string, hs []string) error {
 		fmt.Printf("== %s\n", ep)
 		for _, h := range hs {
 			readKey(ctx, c, h)
+		}
+		if holderID != "" {
+			readHolder(ctx, c, holderID)
 		}
 		if refuse != "" && !refusalCheck(ctx, c, ep, policy, owner, refuse) {
 			failed = true
@@ -250,4 +258,20 @@ func refusalCheck(ctx context.Context, c *vault.Client, ep string, policy *ratls
 	}
 	fmt.Printf("     %s: answer=%v; policy_version %d -> %d\n", verdict, uerr, before, after)
 	return ok
+}
+
+// readHolder prints one member's record for a holder: the head of its winning
+// line and how many statements it keeps. Statements name phones' public keys
+// only, so nothing secret is printed.
+func readHolder(ctx context.Context, c *vault.Client, id string) {
+	r, err := c.GetHolderRecord(ctx, id)
+	if err != nil {
+		fmt.Printf("  holder %s: %v\n", id, err)
+		return
+	}
+	head := r.Head
+	if head == "" {
+		head = "- (no genesis)"
+	}
+	fmt.Printf("  holder %s: head %s, %d statements\n", id, head, len(r.Statements))
 }

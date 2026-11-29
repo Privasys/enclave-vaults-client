@@ -258,7 +258,7 @@ func TestUpdatePolicyRawFromSendsThePolicyAsGiven(t *testing.T) {
 	policy := json.RawMessage(`{"operations": [], "lifecycle": {"ttl_seconds": 0}}`)
 	pd := strings.Repeat("c", 64)
 	c := &Client{opts: DialOptions{BindingMembers: []string{memberA}}}
-	raw, err := c.updatePolicyRawFromPayload("h", policy, pd)
+	raw, err := c.updatePolicyRawFromPayload(context.Background(), "h", policy, pd)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestUpdatePolicyRawFromSendsThePolicyAsGiven(t *testing.T) {
 
 func TestDeleteKeyAfterNamesItsSuccessor(t *testing.T) {
 	c := &Client{opts: DialOptions{BindingMembers: []string{memberA}}}
-	raw, err := c.deleteKeyAfterPayload("apps/x/v1", "apps/x/v2", "-")
+	raw, err := c.deleteKeyAfterPayload(context.Background(), "apps/x/v1", "apps/x/v2", "-")
 	if err != nil {
 		t.Fatal(err)
 	}

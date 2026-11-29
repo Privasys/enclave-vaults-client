@@ -591,6 +591,9 @@ type bindingMembers struct {
 	Members []string `json:"members"`
 	// ReplacedPD is PD(current policy) on an update_policy_from.
 	ReplacedPD string `json:"replaced_pd,omitempty"`
+	// Approvals are the proofs for an Approvals condition (wire formats
+	// §13.3), from WithApprovals.
+	Approvals []ApprovalEntry `json:"approvals,omitempty"`
 }
 
 func (c *Client) bindingMembers() *bindingMembers {

@@ -212,8 +212,9 @@ const (
 // Principal is an identity that can act on a key. Exactly one variant
 // field must be non-nil at a time (matches Rust externally-tagged enum).
 type Principal struct {
-	Oidc *OidcPrincipal      `json:"Oidc,omitempty"`
-	Tee  *AttestationProfile `json:"Tee,omitempty"`
+	Oidc   *OidcPrincipal      `json:"Oidc,omitempty"`
+	Tee    *AttestationProfile `json:"Tee,omitempty"`
+	Holder *HolderPrincipal    `json:"Holder,omitempty"`
 }
 
 // OidcPrincipal authenticates via an OIDC bearer token whose `iss` matches
@@ -365,6 +366,7 @@ func RefTee(i uint32) PrincipalRef     { return PrincipalRef{Tee: &i} }
 //	{"OidcStepUp": {"required_amr": [...], "operation_bound": bool, "fresh_for_seconds": u64}}
 type Condition struct {
 	OidcStepUp *OidcStepUpCond `json:"OidcStepUp,omitempty"`
+	Approvals  *ApprovalsCond  `json:"Approvals,omitempty"`
 }
 
 // OidcStepUpCond requires the caller's OIDC bearer to prove a fresh WebAuthn
@@ -901,7 +903,7 @@ func (c *Client) CreateKey(ctx context.Context, handle string,
 // and the policy grants ExportKey to the caller).
 func (c *Client) ExportKey(ctx context.Context, handle string) ([]byte, error) {
 	resp, err := c.call(ctx, vaultRequest{ExportKey: &handleApprovalsReq{
-		Handle: handle, Binding: c.bindingMembers(),
+		Handle: handle, Binding: c.bindingFor(ctx),
 	}})
 	if err != nil {
 		return nil, err
@@ -915,7 +917,7 @@ func (c *Client) ExportKey(ctx context.Context, handle string) ([]byte, error) {
 // DeleteKey removes a key and its policy.
 func (c *Client) DeleteKey(ctx context.Context, handle string) error {
 	resp, err := c.call(ctx, vaultRequest{DeleteKey: &handleApprovalsReq{
-		Handle: handle, Binding: c.bindingMembers(),
+		Handle: handle, Binding: c.bindingFor(ctx),
 	}})
 	if err != nil {
 		return err
@@ -940,7 +942,7 @@ func (c *Client) DeleteKeyAfter(ctx context.Context, handle, successor, successo
 	if successorTarget == "" {
 		successorTarget = "-"
 	}
-	payload, err := c.deleteKeyAfterPayload(handle, successor, successorTarget)
+	payload, err := c.deleteKeyAfterPayload(ctx, handle, successor, successorTarget)
 	if err != nil {
 		return fmt.Errorf("marshal request: %w", err)
 	}
@@ -959,12 +961,12 @@ type deleteAfter struct {
 	SuccessorTarget string `json:"successor_target"`
 }
 
-func (c *Client) deleteKeyAfterPayload(handle, successor, successorTarget string) ([]byte, error) {
+func (c *Client) deleteKeyAfterPayload(ctx context.Context, handle, successor, successorTarget string) ([]byte, error) {
 	return json.Marshal(map[string]any{"DeleteKey": struct {
 		Handle  string          `json:"handle"`
 		Binding *bindingMembers `json:"binding,omitempty"`
 		After   deleteAfter     `json:"after"`
-	}{handle, c.bindingMembers(), deleteAfter{successor, successorTarget}}})
+	}{handle, c.bindingFor(ctx), deleteAfter{successor, successorTarget}}})
 }
 
 // UpdatePolicyRawFrom replaces the policy on an existing key, as
@@ -983,7 +985,7 @@ func (c *Client) UpdatePolicyRawFrom(ctx context.Context, handle string, newPoli
 	if !isLowerHex64(replacedPD) {
 		return 0, errors.New("update_policy_from: the replaced policy digest must be 64 lowercase hex digits")
 	}
-	payload, err := c.updatePolicyRawFromPayload(handle, newPolicy, replacedPD)
+	payload, err := c.updatePolicyRawFromPayload(ctx, handle, newPolicy, replacedPD)
 	if err != nil {
 		return 0, fmt.Errorf("marshal request: %w", err)
 	}
@@ -999,8 +1001,8 @@ func (c *Client) UpdatePolicyRawFrom(ctx context.Context, handle string, newPoli
 
 // updatePolicyRawFromPayload is the UpdatePolicy request, an
 // update_policy_from naming the policy it replaces.
-func (c *Client) updatePolicyRawFromPayload(handle string, newPolicy json.RawMessage, replacedPD string) ([]byte, error) {
-	b := c.bindingMembers()
+func (c *Client) updatePolicyRawFromPayload(ctx context.Context, handle string, newPolicy json.RawMessage, replacedPD string) ([]byte, error) {
+	b := c.bindingFor(ctx)
 	if b == nil {
 		return nil, errors.New("update_policy_from needs a binding v2 member set")
 	}
@@ -1210,7 +1212,7 @@ func (c *Client) ListPendingProfiles(ctx context.Context, handle string) ([]Pend
 func (c *Client) PromotePendingProfile(ctx context.Context, handle string,
 	pendingID uint32) (uint32, error) {
 	resp, err := c.call(ctx, vaultRequest{PromotePendingProfile: &promotePendingProfileReq{
-		Handle: handle, PendingID: pendingID, Binding: c.bindingMembers(),
+		Handle: handle, PendingID: pendingID, Binding: c.bindingFor(ctx),
 	}})
 	if err != nil {
 		return 0, err
