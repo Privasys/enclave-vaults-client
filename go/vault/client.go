@@ -242,6 +242,11 @@ type AttestationProfile struct {
 	//          "ConfigurationAndSWHardeningNeeded"); Revoked never accepted.
 	// Deliberately NOT omitempty: [] and absent mean different policies.
 	AcceptableTCBStatuses []string `json:"acceptable_tcb_statuses"`
+	// AllowedPlatformIDs pins the hardware the key is released to (wire formats
+	// §14): lower-case hex platform identities as the attestation server
+	// reports them (Platform Instance ID, else PPID, else CHIP_ID). Empty = no
+	// hardware check, and absent from the wire (the vault stores it so).
+	AllowedPlatformIDs []string `json:"allowed_platform_ids,omitempty"`
 }
 
 // Measurement is one acceptable enclave/VM measurement. The wire form mirrors

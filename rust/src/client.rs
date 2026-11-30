@@ -235,6 +235,11 @@ pub struct AttestationProfile {
     pub attestation_servers: Vec<AttestationServer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_oids: Vec<OidRequirement>,
+    /// Hardware pinning (wire formats §14): lower-case hex platform identities
+    /// as the attestation server reports them (Platform Instance ID, else
+    /// PPID, else CHIP_ID). Empty = no hardware check, absent on the wire.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_platform_ids: Vec<String>,
 }
 
 /// OIDC bearer-token authentication.
