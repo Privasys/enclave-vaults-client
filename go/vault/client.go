@@ -795,6 +795,13 @@ type DialOptions struct {
 	// value. Nil for owner-authenticated calls that present no client cert.
 	ClientEvidence ratls.ClientEvidenceSource
 
+	// Connect, when set, opens the RA-TLS connection in place of
+	// ratls.Connect. A container on Enclave OS Virtual passes its
+	// EgressIdentity.Connect: the manager makes the connection with the
+	// container's identity, so the container never holds the identity key.
+	// ClientCert, GetClientCertificate and ClientEvidence are then unused.
+	Connect func(host string, port int, opts *ratls.Options) (*ratls.Client, error)
+
 	// Attestation selects what to ask the vault for after the handshake;
 	// the zero value is challenge mode (Level 3 binding).
 	Attestation ratls.AttestationMode
@@ -841,7 +848,11 @@ func (c *Client) Close() error {
 
 func (c *Client) reconnect(ctx context.Context) error {
 	_ = ctx // ratls.Connect doesn't take context yet
-	rc, err := ratls.Connect(c.registration.Host(), c.registration.Port(), &ratls.Options{
+	connect := ratls.Connect
+	if c.opts.Connect != nil {
+		connect = c.opts.Connect
+	}
+	rc, err := connect(c.registration.Host(), c.registration.Port(), &ratls.Options{
 		CACertPath:           c.opts.CACertPath,
 		ClientCert:           c.opts.ClientCert,
 		GetClientCertificate: c.opts.GetClientCertificate,
