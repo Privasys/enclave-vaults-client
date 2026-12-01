@@ -21,11 +21,11 @@ Both implementations expose two layers:
 | Single vault     | `Client` (`Dial(ctx, registration, opts)` / `Client::dial(reg, opts)`) | RA-TLS handshake + quote verification against one vault, then the vault operations.                |
 | Whole constellation | `Constellation` (`NewStaticConstellation(endpoints, opts)` / `Constellation::with_endpoints(endpoints, dial)`) | Dials each vault and fans calls out (Shamir distribution, pending-profile staging, promotion, revocation). |
 
-Both implementations cover the basic operations. Threshold keys, binding v2 approvals, renewals, tombstones, vault identity and the raw policy calls are in the Go client only today.
+Both implementations cover the basic operations, binding v2 approvals naming the constellation's members, vault identity, the raw policy calls and hardware pinning. Threshold keys, renewals, tombstones, holder records, the `Approvals` condition, pinned security keys and app approvals are in the Go client only today.
 
 ## Vault operations
 
-Each `Client` instance is a single RA-TLS session to one vault. The table names the Go methods; the Rust client has the snake_case equivalents of the basic operations. Binding v2 approvals (promoting a build, exporting, deleting or changing the rules of a key that asks for them) are in the Go client; the Rust client gains them next.
+Each `Client` instance is a single RA-TLS session to one vault. The table names the Go methods; the Rust client has the snake_case equivalents of the basic operations and of the binding v2 approvals (promoting a build, exporting, deleting or changing the rules of a key that asks for them).
 
 | Operation | Purpose | Authenticator |
 | --- | --- | --- |
@@ -53,6 +53,14 @@ Pending-profile lifecycle (used during enclave upgrades) lives on the same `Clie
 **Approvals (Go).** A key whose policy takes binding v2 approvals needs the members of its constellation on every approval-gated request: set `DialOptions.BindingMembers` to the vaults' member ids (from `GetVaultIdentity` over pinned connections), and the client sends them as `"binding": {"members": [...]}`. The owner's approval itself is their bearer: a passkey step-up from Privasys ID bound to that operation. `BindingV2`, `PolicyDigestJSON`, `UpdatePolicyFromTarget` and `DeleteAfterTarget` compute the same values the vault does, checked against the vault's own test vectors. The Rust client does the same: `DialOptions::binding_members` (from `get_vault_identity`) is named on `create_key`, `export_key`, `delete_key`, `promote_pending_profile` and `update_policy_from`; `get_policy_raw`, `canonical_policy` and `binding_v2::policy_digest` (checked against the Go client's digest) build a policy update.
 
 **Renewals and deletions (Go).** Generations of a name use the handle `<name>/gen-<n>`. A deleted key answers with an error matched by `IsKeyDeleted`; creating a deleted handle is refused (`IsHandleTombstoned`) until the key's original expiry, and a deleted name comes back only as a new key under `ReCreatedName(base, k)` (`<base>/new-<k>`), with the owner's create approval. `NewKeyCheck` computes the key check value a creator sends with a whole key.
+
+**Holders and several approvers (Go).** A key can ask for several distinct approvers through an `Approvals` condition (`ApprovalsCond`), whose principals include holders (`HolderPrincipal`): a person whose devices are listed in a holder record that the vaults keep. `HolderID` and `DeviceID` compute the record's ids, `PutHolderStatements` and `GetHolderRecord` write and read the record, and `WithApprovals` puts the approvals (`ApprovalEntry`, each with a `HolderProof`, `RelayedProof` or `CredentialProof`) in the binding of a gated request.
+
+**Hardware pinning (Go and Rust).** `allowed_platform_ids` on a key's attestation profile names the hardware platforms the key is released to; it is in the policy digest only when set, checked against the vault's vectors.
+
+**Pinned security keys (Go).** A key can name a security key (`CredentialPrincipal`: its credential id and COSE public key) as an approver. `CredentialApprover`, `ParseCOSEKey`, `VerifyCredentialAssertion` and `EnrolText` compute and check what the vault does, and `WithEnrolments` carries the enrolment proofs of a policy update that pins a credential. Providers on a key and pinned security keys are available on the development platform.
+
+**App approvals (Go).** `AppBinding` is the approval text with no vaults, for an app's own policy (`app_policy`, with `AppPolicyHandle` and `AppPolicyTarget`) and for a recovery (`app_recovery`). No vault ever accepts it; the app's enclave rebuilds the text from the document and checks the owner's approval itself. `AppBinding.VaultOp` is checked against the vault's app approval vectors.
 
 ## OIDC
 
