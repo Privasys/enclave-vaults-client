@@ -40,9 +40,12 @@ type ApprovalEntry struct {
 	Proof    ApprovalProof `json:"proof"`
 }
 
-// ApprovalProof is the kind of proof; only Holder in this build.
+// ApprovalProof is the kind of proof (wire formats §13.3, §15.4): exactly one
+// field is set.
 type ApprovalProof struct {
-	Holder *HolderProof `json:"Holder,omitempty"`
+	Holder     *HolderProof     `json:"Holder,omitempty"`
+	Relayed    *RelayedProof    `json:"Relayed,omitempty"`
+	Credential *CredentialProof `json:"Credential,omitempty"`
 }
 
 // HolderProof is a phone approval: the binding v2 text with
@@ -90,6 +93,9 @@ func (c *Client) bindingFor(ctx context.Context) *bindingMembers {
 	}
 	if a, ok := ctx.Value(approvalsKey{}).([]ApprovalEntry); ok && len(a) > 0 {
 		b.Approvals = a
+	}
+	if e, ok := ctx.Value(enrolmentsKey{}).([]Enrolment); ok && len(e) > 0 {
+		b.Enrolments = e
 	}
 	return b
 }

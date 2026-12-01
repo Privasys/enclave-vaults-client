@@ -594,6 +594,9 @@ type bindingMembers struct {
 	// Approvals are the proofs for an Approvals condition (wire formats
 	// §13.3), from WithApprovals.
 	Approvals []ApprovalEntry `json:"approvals,omitempty"`
+	// Enrolments prove that credentials a rules change pins are held (wire
+	// formats §15.5), from WithEnrolments.
+	Enrolments []Enrolment `json:"enrolments,omitempty"`
 }
 
 func (c *Client) bindingMembers() *bindingMembers {

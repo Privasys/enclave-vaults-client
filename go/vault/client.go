@@ -215,6 +215,8 @@ type Principal struct {
 	Oidc   *OidcPrincipal      `json:"Oidc,omitempty"`
 	Tee    *AttestationProfile `json:"Tee,omitempty"`
 	Holder *HolderPrincipal    `json:"Holder,omitempty"`
+	// Credential is a pinned security key (wire formats §15.5).
+	Credential *CredentialPrincipal `json:"Credential,omitempty"`
 }
 
 // OidcPrincipal authenticates via an OIDC bearer token whose `iss` matches
