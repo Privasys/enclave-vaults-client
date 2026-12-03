@@ -58,7 +58,7 @@ Pending-profile lifecycle (used during enclave upgrades) lives on the same `Clie
 
 **Hardware pinning (Go and Rust).** `allowed_platform_ids` on a key's attestation profile names the hardware platforms the key is released to; it is in the policy digest only when set, checked against the vault's vectors.
 
-**Pinned security keys (Go).** A key can name a security key (`CredentialPrincipal`: its credential id and COSE public key) as an approver. `CredentialApprover`, `ParseCOSEKey`, `VerifyCredentialAssertion` and `EnrolText` compute and check what the vault does, and `WithEnrolments` carries the enrolment proofs of a policy update that pins a credential. Providers on a key and pinned security keys are available on the development platform.
+**Pinned security keys (Go).** A key can name a security key (`CredentialPrincipal`: its credential id and COSE public key) as an approver. `CredentialApprover`, `ParseCOSEKey`, `VerifyCredentialAssertion` and `EnrolText` compute and check what the vault does, and `WithEnrolments` carries the enrolment proofs of a policy update that pins a credential.
 
 **App approvals (Go).** `AppBinding` is the approval text with no vaults, for an app's own policy (`app_policy`, with `AppPolicyHandle` and `AppPolicyTarget`) and for a recovery (`app_recovery`). No vault ever accepts it; the app's enclave rebuilds the text from the document and checks the owner's approval itself. `AppBinding.VaultOp` is checked against the vault's app approval vectors.
 
