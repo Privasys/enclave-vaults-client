@@ -22,13 +22,13 @@ func teeBy(o OwnIdentity) *KeyCreator {
 func TestCheckOwnCreator(t *testing.T) {
 	own := ownTDX()
 	mine := teeBy(own)
-	if err := CheckOwnCreator([]*KeyCreator{mine, mine, mine}, own); err != nil {
+	if err := CheckOwnCreator(3, []*KeyCreator{mine, mine, mine}, own); err != nil {
 		t.Fatal(err)
 	}
 	// Case and spaces in hex are not a difference.
 	up := *mine
 	up.AppID = strings.ToUpper(up.AppID)
-	if err := CheckOwnCreator([]*KeyCreator{&up, &up}, own); err != nil {
+	if err := CheckOwnCreator(2, []*KeyCreator{&up, &up}, own); err != nil {
 		t.Fatal(err)
 	}
 	other := *mine
@@ -47,17 +47,27 @@ func TestCheckOwnCreator(t *testing.T) {
 		"nobody answered":     {},
 		"unknown kind":        {{Kind: "admin"}},
 	} {
-		err := CheckOwnCreator(c, own)
-		if err == nil || (name != "unknown kind" && !errors.Is(err, ErrNotOwnCreator)) {
+		err := CheckOwnCreator(len(c), c, own)
+		if err == nil || (name != "unknown kind" && name != "nobody answered" && !errors.Is(err, ErrNotOwnCreator)) {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
-	if err := CheckOwnCreator([]*KeyCreator{mine}, OwnIdentity{AppID: own.AppID}); err == nil {
+	// A list built from the answers only (two of three members) never passes.
+	if err := CheckOwnCreator(3, []*KeyCreator{mine, mine}, own); !errors.Is(err, ErrNotOwnCreator) {
+		t.Errorf("a short list: %v", err)
+	}
+	if err := CheckOwnCreator(1, []*KeyCreator{mine, mine}, own); !errors.Is(err, ErrNotOwnCreator) {
+		t.Errorf("a long list: %v", err)
+	}
+	if err := CheckOwnCreator(0, nil, own); err == nil {
+		t.Error("a group of no members judged a key")
+	}
+	if err := CheckOwnCreator(1, []*KeyCreator{mine}, OwnIdentity{AppID: own.AppID}); err == nil {
 		t.Error("an incomplete own identity judged a key")
 	}
 	// SGX: no registers on either side.
 	sgx := OwnIdentity{AppID: own.AppID, Measurement: "aa"}
-	if err := CheckOwnCreator([]*KeyCreator{teeBy(sgx)}, sgx); err != nil {
+	if err := CheckOwnCreator(1, []*KeyCreator{teeBy(sgx)}, sgx); err != nil {
 		t.Fatal(err)
 	}
 }
