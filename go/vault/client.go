@@ -227,6 +227,10 @@ type OidcPrincipal struct {
 	Issuer        string   `json:"issuer"`
 	Sub           string   `json:"sub"`
 	RequiredRoles []string `json:"required_roles,omitempty"`
+	// Provider is the index of the key's provider this person is at (wire
+	// formats §15.2); nil: the vault's default provider, the legacy form. A
+	// principal at a provider leaves Issuer empty.
+	Provider *uint32 `json:"provider,omitempty"`
 }
 
 // AttestationProfile constrains what a remote TEE quote must satisfy.
@@ -429,6 +433,9 @@ type KeyPolicy struct {
 	// otherwise asks for the owner's bound approval on the operations that
 	// change or release the key); empty on every other key.
 	Approval string `json:"approval,omitempty"`
+	// Providers are the identity providers the key's people sign in with
+	// (wire formats §15.2); empty: the vault's default provider.
+	Providers []ProviderEntry `json:"providers,omitempty"`
 }
 
 // PendingProfile is a staged-but-not-promoted attestation profile.

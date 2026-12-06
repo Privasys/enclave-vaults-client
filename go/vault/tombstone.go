@@ -51,6 +51,15 @@ func IsKeyDeleted(err error) bool {
 	return errors.As(err, &ve) && strings.HasPrefix(ve.Message, "key deleted")
 }
 
+// IsKeyNotFound reports whether err is the vault's own answer that it holds
+// no such key: never held, or out of the caller's reach. Nothing else counts:
+// an error that merely mentions "not found" (a dial failure, a policy rule) is
+// not an answer about the key. A deleted key answers IsKeyDeleted instead.
+func IsKeyNotFound(err error) bool {
+	var ve *ErrVaultError
+	return errors.As(err, &ve) && strings.TrimSpace(ve.Message) == "key not found"
+}
+
 // IsHandleTombstoned reports whether a create failed because the handle was
 // deleted and is held until its original expiry.
 func IsHandleTombstoned(err error) bool {
