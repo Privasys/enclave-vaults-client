@@ -427,7 +427,7 @@ enum VaultRequest<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         predecessor: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        policy: Option<&'a serde_json::Value>,
+        policy: Option<&'a serde_json::value::RawValue>,
         #[serde(skip_serializing_if = "Option::is_none")]
         policy_version: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -657,6 +657,32 @@ pub struct DialOptions {
     pub binding_members: Vec<String>,
 }
 
+/// Reads a `Policy` answer keeping the policy's bytes exactly as the vault
+/// wrote them.
+fn raw_policy_answer(body: &[u8]) -> Result<(Box<serde_json::value::RawValue>, u32)> {
+    #[derive(Deserialize)]
+    struct Policy {
+        policy: Box<serde_json::value::RawValue>,
+        policy_version: u32,
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        #[serde(rename = "Policy")]
+        policy: Option<Policy>,
+        #[serde(rename = "Error")]
+        error: Option<String>,
+    }
+    let env: Envelope =
+        serde_json::from_slice(body).map_err(|e| Error::Codec(format!("parse response: {e}")))?;
+    if let Some(e) = env.error {
+        return Err(Error::Vault(e));
+    }
+    match env.policy {
+        Some(p) if p.policy.get().trim_start().starts_with('{') => Ok((p.policy, p.policy_version)),
+        _ => Err(Error::UnexpectedResponse),
+    }
+}
+
 /// How the next generation of a key gets its policy (wire formats §9): in
 /// place from its predecessor on the same vaults, or carried from the source
 /// constellation, with the source key's shape.
@@ -665,8 +691,10 @@ pub struct Renewal {
     /// In place: the handle of the generation being renewed.
     pub predecessor: Option<String>,
     /// Carried: the policy exactly as the source vaults return it
-    /// ([`Client::get_policy_raw`]), with its version.
-    pub policy: Option<serde_json::Value>,
+    /// ([`Client::get_policy_raw`]), with its version. Sent byte for byte,
+    /// never parsed and written again: the target must get what the source
+    /// returned.
+    pub policy: Option<Box<serde_json::value::RawValue>>,
     pub policy_version: u32,
     /// Carried: the source's billing id.
     pub source_billing_id: Option<String>,
@@ -912,7 +940,7 @@ impl Client {
             grant,
             binding: None,
             predecessor: renewal.predecessor.as_deref(),
-            policy: renewal.policy.as_ref(),
+            policy: renewal.policy.as_deref(),
             policy_version: renewal.policy.as_ref().map(|_| renewal.policy_version),
             source_billing_id: renewal.source_billing_id.as_deref(),
             key_check: renewal.key_check.as_ref(),
@@ -1031,19 +1059,10 @@ impl Client {
 
     /// Read a key's policy exactly as the vault serialised it, with its
     /// version: what [`Client::update_policy_from`] names by its digest.
-    pub fn get_policy_raw(&self, handle: &str) -> Result<(serde_json::Value, u32)> {
+    pub fn get_policy_raw(&self, handle: &str) -> Result<(Box<serde_json::value::RawValue>, u32)> {
         let payload = serde_json::to_vec(&VaultRequest::GetPolicy { handle })
             .map_err(|e| Error::Codec(format!("serialise: {e}")))?;
-        let mut p = self.call_raw(&payload, "Policy")?;
-        let version = p
-            .get("policy_version")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or(Error::UnexpectedResponse)?;
-        match p.get_mut("policy").map(serde_json::Value::take) {
-            Some(policy) if policy.is_object() => Ok((policy, version)),
-            _ => Err(Error::UnexpectedResponse),
-        }
+        raw_policy_answer(&self.send(&payload)?)
     }
 
     /// The vault's verdict on a policy, storing nothing: the policy as the
@@ -1491,6 +1510,39 @@ impl Constellation {
 mod tests {
     use super::*;
 
+    /// A carried policy goes to the target byte for byte, as the source
+    /// returned it: key order and number forms included.
+    #[test]
+    fn a_carried_policy_is_sent_byte_for_byte() {
+        let body = br#"{"Policy":{"policy":{"z":1.0,"a":{"y":2,"b":[3, 1]},"version":1},"policy_version":4}}"#;
+        let (policy, version) = raw_policy_answer(body).unwrap();
+        assert_eq!(version, 4);
+        let wanted = r#"{"z":1.0,"a":{"y":2,"b":[3, 1]},"version":1}"#;
+        assert_eq!(policy.get(), wanted);
+        let renewal = Renewal {
+            policy: Some(policy),
+            policy_version: version,
+            ..Default::default()
+        };
+        let req = VaultRequest::CreateKey {
+            handle: "h/v2",
+            material_b64: "bQ".into(),
+            grant: "g",
+            binding: None,
+            predecessor: None,
+            policy: renewal.policy.as_deref(),
+            policy_version: Some(renewal.policy_version),
+            source_billing_id: None,
+            key_check: None,
+            carried_exportable: None,
+            carried_key_type: None,
+        };
+        let wire = serde_json::to_string(&req).unwrap();
+        assert!(wire.contains(&format!(r#""policy":{wanted},"#)), "{wire}");
+        assert!(raw_policy_answer(br#"{"Error":"no such key"}"#).is_err());
+        assert!(raw_policy_answer(br#"{"Policy":{"policy":[1],"policy_version":1}}"#).is_err());
+    }
+
     /// The same value as the Go client's keyCheckWithSalt for this key and
     /// an all-zero salt (computed with the Go client, 2026-12-06).
     #[test]
@@ -1514,7 +1566,9 @@ mod tests {
         };
         assert!(in_place.check().is_ok());
         let carried = Renewal {
-            policy: Some(serde_json::json!({"version": 1})),
+            policy: Some(
+                serde_json::value::RawValue::from_string(r#"{"version":1}"#.into()).unwrap(),
+            ),
             policy_version: 3,
             ..Default::default()
         };
@@ -1540,14 +1594,14 @@ mod tests {
             salt_b64: "s".into(),
             digest_hex: "d".into(),
         };
-        let policy = serde_json::json!({"version": 1});
+        let policy = serde_json::value::RawValue::from_string(r#"{"version":1}"#.into()).unwrap();
         let req = VaultRequest::CreateKey {
             handle: "h/v2",
             material_b64: "bQ".into(),
             grant: "g",
             binding: None,
             predecessor: None,
-            policy: Some(&policy),
+            policy: Some(&*policy),
             policy_version: Some(7),
             source_billing_id: Some("bill"),
             key_check: Some(&kc),
