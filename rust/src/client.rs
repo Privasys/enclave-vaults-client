@@ -422,6 +422,27 @@ enum VaultRequest<'a> {
         /// delete: the bearer is the owner's step-up; this names the members.
         #[serde(skip_serializing_if = "Option::is_none")]
         binding: Option<Members>,
+        // A renewal (wire formats §9): the predecessor in place, or the
+        // policy carried from another constellation. Absent on a creation.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        predecessor: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        policy: Option<&'a serde_json::Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        policy_version: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_billing_id: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        key_check: Option<&'a KeyCheck>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        carried_exportable: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        carried_key_type: Option<KeyType>,
+    },
+    RetireKey {
+        handle: &'a str,
+        successor: &'a str,
+        successor_members: &'a [String],
     },
     ExportKey {
         handle: &'a str,
@@ -527,8 +548,12 @@ enum VaultResponse {
         policy_version: u32,
     },
     Policy {
-        policy: KeyPolicy,
+        // Boxed: by far the largest answer.
+        policy: Box<KeyPolicy>,
         policy_version: u32,
+    },
+    KeyRetired {
+        was_present: bool,
     },
     KeyInfo(KeyInfo),
     KeyList {
@@ -596,6 +621,7 @@ impl AuthTokenSource for StaticToken {
 // ===========================================================================
 
 /// Configuration for a single-vault [`Client`].
+#[derive(Default)]
 pub struct DialOptions {
     /// Supplies the OIDC bearer token sent on every request.
     pub auth: Option<Box<dyn AuthTokenSource>>,
@@ -631,25 +657,89 @@ pub struct DialOptions {
     pub binding_members: Vec<String>,
 }
 
+/// How the next generation of a key gets its policy (wire formats §9): in
+/// place from its predecessor on the same vaults, or carried from the source
+/// constellation, with the source key's shape.
+#[derive(Debug, Clone, Default)]
+pub struct Renewal {
+    /// In place: the handle of the generation being renewed.
+    pub predecessor: Option<String>,
+    /// Carried: the policy exactly as the source vaults return it
+    /// ([`Client::get_policy_raw`]), with its version.
+    pub policy: Option<serde_json::Value>,
+    pub policy_version: u32,
+    /// Carried: the source's billing id.
+    pub source_billing_id: Option<String>,
+    /// Fresh for a move, a rotation or a creation; `None` in place.
+    pub key_check: Option<KeyCheck>,
+    /// Carried: the source key's exportable flag and type, as
+    /// [`Client::get_key_info`] reported them on every source vault.
+    pub carried_exportable: Option<bool>,
+    pub carried_key_type: Option<KeyType>,
+}
+
+impl Renewal {
+    fn check(&self) -> Result<()> {
+        let problem = if self.predecessor.is_none() && self.policy.is_none() {
+            Some("a renewal needs a predecessor (in place) or a carried policy")
+        } else if self.policy.is_some() && self.source_billing_id.is_none() {
+            Some("a carried policy needs the source billing id")
+        } else if self.policy.is_some()
+            && (self.carried_exportable.is_none() || self.carried_key_type.is_none())
+        {
+            Some("a carried policy needs the source key's exportable flag and type")
+        } else {
+            None
+        };
+        match problem {
+            Some(p) => Err(Error::Config(p.into())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A check value that lets a vault confirm two shares sets hold the same key
+/// without seeing it: Argon2id over the key, salted (wire formats §9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyCheck {
+    pub salt_b64: String,
+    pub digest_hex: String,
+}
+
+const KEY_CHECK_DOMAIN: &[u8] = b"privasys-key-check-v1";
+
+impl KeyCheck {
+    /// A check value for `key` with a fresh random salt.
+    pub fn new(key: &[u8]) -> Result<Self> {
+        let mut salt = [0u8; 16];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut salt)
+            .map_err(|_| Error::Config("random salt".into()))?;
+        Self::with_salt(key, &salt)
+    }
+
+    /// The check value for `key` and `salt`: the same as the Go client's.
+    pub fn with_salt(key: &[u8], salt: &[u8]) -> Result<Self> {
+        use argon2::{Algorithm, Argon2, Params, Version};
+        let params = Params::new(64 * 1024, 3, 1, Some(32))
+            .map_err(|e| Error::Config(format!("argon2 params: {e}")))?;
+        let mut s = KEY_CHECK_DOMAIN.to_vec();
+        s.extend_from_slice(salt);
+        let mut out = [0u8; 32];
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_into(key, &s, &mut out)
+            .map_err(|e| Error::Config(format!("argon2: {e}")))?;
+        Ok(Self {
+            salt_b64: URL_SAFE_NO_PAD.encode(salt),
+            digest_hex: hex::encode(out),
+        })
+    }
+}
+
 /// Shareable evidence source for the mutual RA-TLS v2 leg (see
 /// [`DialOptions::client_evidence`]).
 pub type ClientEvidenceProvider = Arc<
     dyn Fn(&ClientEvidenceRequest) -> std::result::Result<ClientEvidence, String> + Send + Sync,
 >;
-
-impl Default for DialOptions {
-    fn default() -> Self {
-        Self {
-            auth: None,
-            ca_cert_pem: None,
-            vault_policy: None,
-            client_cert_der: None,
-            client_key_pkcs8: None,
-            client_evidence: None,
-            binding_members: Vec::new(),
-        }
-    }
-}
 
 /// Authenticated session against a single vault instance.
 pub struct Client {
@@ -790,9 +880,68 @@ impl Client {
             material_b64: URL_SAFE_NO_PAD.encode(material),
             grant,
             binding: self.members(),
+            predecessor: None,
+            policy: None,
+            policy_version: None,
+            source_billing_id: None,
+            key_check: None,
+            carried_exportable: None,
+            carried_key_type: None,
         })?;
         match resp {
             VaultResponse::KeyCreated { expires_at, .. } => Ok(expires_at),
+            _ => Err(Error::UnexpectedResponse),
+        }
+    }
+
+    /// Create the next generation of a key under `handle` (wire formats §9):
+    /// `material` is this vault's share, `grant` the admission grant, and
+    /// `renewal` says where its policy comes from. Returns the expiry (unix
+    /// seconds).
+    pub fn create_key_renewal(
+        &self,
+        handle: &str,
+        material: &[u8],
+        grant: &str,
+        renewal: &Renewal,
+    ) -> Result<u64> {
+        renewal.check()?;
+        let resp = self.call(&VaultRequest::CreateKey {
+            handle,
+            material_b64: URL_SAFE_NO_PAD.encode(material),
+            grant,
+            binding: None,
+            predecessor: renewal.predecessor.as_deref(),
+            policy: renewal.policy.as_ref(),
+            policy_version: renewal.policy.as_ref().map(|_| renewal.policy_version),
+            source_billing_id: renewal.source_billing_id.as_deref(),
+            key_check: renewal.key_check.as_ref(),
+            carried_exportable: renewal.carried_exportable,
+            carried_key_type: renewal.carried_key_type,
+        })?;
+        match resp {
+            VaultResponse::KeyCreated { expires_at, .. } => Ok(expires_at),
+            _ => Err(Error::UnexpectedResponse),
+        }
+    }
+
+    /// Delete the previous generation of a key after a renewal in place, with
+    /// no approval (wire formats §9.1). The caller must be an enclave the
+    /// key's policy names; `successor_members` are the sorted member ids of
+    /// the vaults holding `successor`. Returns false when the key was gone
+    /// already.
+    pub fn retire_key(
+        &self,
+        handle: &str,
+        successor: &str,
+        successor_members: &[String],
+    ) -> Result<bool> {
+        match self.call(&VaultRequest::RetireKey {
+            handle,
+            successor,
+            successor_members,
+        })? {
+            VaultResponse::KeyRetired { was_present } => Ok(was_present),
             _ => Err(Error::UnexpectedResponse),
         }
     }
@@ -957,7 +1106,7 @@ impl Client {
             VaultResponse::Policy {
                 policy,
                 policy_version,
-            } => Ok((policy, policy_version)),
+            } => Ok((*policy, policy_version)),
             _ => Err(Error::UnexpectedResponse),
         }
     }
@@ -1341,6 +1490,103 @@ impl Constellation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same value as the Go client's keyCheckWithSalt for this key and
+    /// an all-zero salt (computed with the Go client, 2026-12-06).
+    #[test]
+    fn key_check_matches_the_go_client() {
+        let k = KeyCheck::with_salt(b"0123456789abcdef0123456789abcdef", &[0u8; 16]).unwrap();
+        assert_eq!(k.salt_b64, "AAAAAAAAAAAAAAAAAAAAAA");
+        assert_eq!(
+            k.digest_hex,
+            "6cf67ebb6df03005c21a7e5804536e424273145a9ec81a9760af80b17545df36"
+        );
+        let fresh = KeyCheck::new(b"0123456789abcdef0123456789abcdef").unwrap();
+        assert_ne!(fresh.salt_b64, k.salt_b64);
+    }
+
+    #[test]
+    fn a_renewal_names_where_its_policy_comes_from() {
+        assert!(Renewal::default().check().is_err());
+        let in_place = Renewal {
+            predecessor: Some("apps.example/k/v1".into()),
+            ..Default::default()
+        };
+        assert!(in_place.check().is_ok());
+        let carried = Renewal {
+            policy: Some(serde_json::json!({"version": 1})),
+            policy_version: 3,
+            ..Default::default()
+        };
+        assert!(carried.check().is_err(), "no billing id");
+        let carried = Renewal {
+            source_billing_id: Some("b".into()),
+            ..carried
+        };
+        assert!(carried.check().is_err(), "no shape");
+        let carried = Renewal {
+            carried_exportable: Some(true),
+            carried_key_type: Some(KeyType::RawShare),
+            ..carried
+        };
+        assert!(carried.check().is_ok());
+    }
+
+    /// The renewal fields go on the wire as the Go client sends them, and a
+    /// plain creation sends none of them.
+    #[test]
+    fn renewal_request_shape() {
+        let kc = KeyCheck {
+            salt_b64: "s".into(),
+            digest_hex: "d".into(),
+        };
+        let policy = serde_json::json!({"version": 1});
+        let req = VaultRequest::CreateKey {
+            handle: "h/v2",
+            material_b64: "bQ".into(),
+            grant: "g",
+            binding: None,
+            predecessor: None,
+            policy: Some(&policy),
+            policy_version: Some(7),
+            source_billing_id: Some("bill"),
+            key_check: Some(&kc),
+            carried_exportable: Some(true),
+            carried_key_type: Some(KeyType::RawShare),
+        };
+        let v = serde_json::to_value(&req).unwrap();
+        let c = &v["CreateKey"];
+        assert_eq!(c["policy_version"], 7);
+        assert_eq!(c["source_billing_id"], "bill");
+        assert_eq!(c["key_check"]["digest_hex"], "d");
+        assert_eq!(c["carried_exportable"], true);
+        assert_eq!(c["carried_key_type"], "RawShare");
+        assert!(c.get("predecessor").is_none());
+        let plain = VaultRequest::CreateKey {
+            handle: "h/v1",
+            material_b64: "bQ".into(),
+            grant: "g",
+            binding: None,
+            predecessor: None,
+            policy: None,
+            policy_version: None,
+            source_billing_id: None,
+            key_check: None,
+            carried_exportable: None,
+            carried_key_type: None,
+        };
+        let v = serde_json::to_value(&plain).unwrap();
+        assert_eq!(v["CreateKey"].as_object().unwrap().len(), 3);
+        let retire = VaultRequest::RetireKey {
+            handle: "h/v1",
+            successor: "h/v2",
+            successor_members: &["a".to_string()],
+        };
+        assert_eq!(
+            serde_json::to_string(&retire).unwrap(),
+            r#"{"RetireKey":{"handle":"h/v1","successor":"h/v2","successor_members":["a"]}}"#
+        );
+    }
 
     fn offline_client(members: &[&str]) -> Client {
         Client {

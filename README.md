@@ -21,7 +21,7 @@ Both implementations expose two layers:
 | Single vault     | `Client` (`Dial(ctx, registration, opts)` / `Client::dial(reg, opts)`) | RA-TLS handshake + quote verification against one vault, then the vault operations.                |
 | Whole constellation | `Constellation` (`NewStaticConstellation(endpoints, opts)` / `Constellation::with_endpoints(endpoints, dial)`) | Dials each vault and fans calls out (Shamir distribution, pending-profile staging, promotion, revocation). |
 
-Both implementations cover the basic operations, binding v2 approvals naming the constellation's members, vault identity, the raw policy calls and hardware pinning. Threshold keys, renewals, tombstones, holder records, the `Approvals` condition, pinned security keys and app approvals are in the Go client only today.
+Both implementations cover the basic operations, binding v2 approvals naming the constellation's members, vault identity, the raw policy calls and hardware pinning. Renewals (with the key check, `KeyCheck`) are in both. Threshold keys, tombstones, holder records, the `Approvals` condition, pinned security keys and app approvals are in the Go client only today.
 
 ## Vault operations
 
@@ -30,11 +30,11 @@ Each `Client` instance is a single RA-TLS session to one vault. The table names 
 | Operation | Purpose | Authenticator |
 | --- | --- | --- |
 | `CreateKey` | Create a typed key with its `KeyPolicy`, under a key-creation grant | Grant bound to the caller |
-| `CreateKeyRenewal` (Go) | Create the next generation of a key: in place from a predecessor, or with the policy carried from another constellation | Grant + the key's owner or an enclave its policy names |
+| `CreateKeyRenewal` (Go) / `create_key_renewal` (Rust) | Create the next generation of a key: in place from a predecessor, or with the policy carried from another constellation | Grant + the key's owner or an enclave its policy names |
 | `ExportKey` | Export raw material of an `exportable` key | Key policy, typically the owner's bound wallet approval |
 | `DeleteKey` | Delete a key; the vault keeps a tombstone until the key's original expiry | Key policy, typically the owner's bound wallet approval |
 | `DeleteKeyAfter` (Go) | Delete the old key of a migration or upgrade, bound to its successor | The owner's `delete_after` approval |
-| `RetireKey` (Go) | Delete the previous generation after a renewal in place | An enclave the key's policy names |
+| `RetireKey` (Go) / `retire_key` (Rust) | Delete the previous generation after a renewal in place | An enclave the key's policy names |
 | `ListKeys` | List live handles owned by the caller | OIDC |
 | `GetKeyInfo` | Metadata + public components only (no sealed material) | Key principals |
 | `Wrap` / `Unwrap` | AES-256-GCM with the sealed key; the vault generates the IV | Key policy (attested TEE or OIDC) |
