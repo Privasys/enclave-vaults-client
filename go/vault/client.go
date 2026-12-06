@@ -470,6 +470,10 @@ type KeyInfo struct {
 	// name ("<name>/new-<k>") only when this is true on the pinned vaults,
 	// from vaults listing CapabilityTombstones.
 	CreatedByOwnerApproval bool `json:"created_by_owner_approval,omitempty"`
+	// Creator is who created the key, as the vault verified it (wire formats
+	// §17), from vaults listing CapabilityKeyCreator. Nil for a key from an
+	// earlier build or a threshold key.
+	Creator *KeyCreator `json:"creator,omitempty"`
 }
 
 // ThresholdKeyInfo is what one vault holds of a threshold key (public).
