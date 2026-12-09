@@ -58,3 +58,9 @@ jobs:
         run: |
           cargo fmt --check
           cargo test
+
+      - name: Advisories (RustSec)
+        working-directory: rust
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
