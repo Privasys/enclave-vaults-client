@@ -205,8 +205,15 @@ func withVaults(members, mre, attURL, tcb string, f func(context.Context, []conn
 	for _, s := range split(tcb) {
 		statuses = append(statuses, ratls.TCBStatus(s))
 	}
-	policy := &ratls.VerificationPolicy{TEE: ratls.TeeTypeSGX, MRENCLAVE: m,
-		QuoteVerification: &ratls.QuoteVerificationConfig{Endpoint: attURL, Token: att, AcceptableTCBStatuses: statuses}}
+	// The deployment's base servers always confirm the quote; attURL is added
+	// (asked once if it is a base server, never sent the bearer otherwise).
+	base, err := ratls.DeploymentBase(ratls.StaticToken(att))
+	if err != nil {
+		return err
+	}
+	qv := ratls.QuoteVerification{Base: base, AcceptableTCBStatuses: statuses}
+	qv.AddExtra(ratls.AttestationServer{URL: attURL})
+	policy := &ratls.VerificationPolicy{TEE: ratls.TeeTypeSGX, MRENCLAVE: m, QuoteVerification: qv}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	var ids []string

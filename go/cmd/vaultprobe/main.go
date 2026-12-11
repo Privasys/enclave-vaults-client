@@ -102,12 +102,19 @@ func run(mre, members, attURL, tcb, refuse string, hs []string) error {
 	for _, s := range splitList(tcb) {
 		statuses = append(statuses, ratls.TCBStatus(s))
 	}
+	// The deployment's base servers always confirm the quote, with the
+	// attestation-server bearer; -attestation-server adds one more (asked
+	// once if it is a base server, and never sent the bearer otherwise).
+	base, err := ratls.DeploymentBase(ratls.StaticToken(att))
+	if err != nil {
+		return err
+	}
+	qv := ratls.QuoteVerification{Base: base, AcceptableTCBStatuses: statuses}
+	qv.AddExtra(ratls.AttestationServer{URL: attURL})
 	policy := &ratls.VerificationPolicy{
-		TEE:       ratls.TeeTypeSGX,
-		MRENCLAVE: m,
-		QuoteVerification: &ratls.QuoteVerificationConfig{
-			Endpoint: attURL, Token: att, AcceptableTCBStatuses: statuses,
-		},
+		TEE:               ratls.TeeTypeSGX,
+		MRENCLAVE:         m,
+		QuoteVerification: qv,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()

@@ -32,8 +32,8 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: Privasys/ra-tls-clients
-          # v0.12.0, as in vaultprobe.yml, pinned by commit.
-          ref: d02eda735d1d372565b5f9549ad166e642e7bbf9
+          # v1.0.0, as in vaultprobe.yml, pinned by commit.
+          ref: 5b5b20c2132397922cbb2d952c8f90622693f2aa
           path: ra-tls-clients
 
       - name: Set up Go

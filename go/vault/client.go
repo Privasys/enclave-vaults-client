@@ -787,9 +787,10 @@ type DialOptions struct {
 	CACertPath string
 
 	// VaultPolicy is the RA-TLS verification policy (acceptable
-	// MRENCLAVE / MRSIGNER, attestation servers, etc.). When nil the
-	// client trusts the connection without quote verification — only
-	// safe for local development.
+	// MRENCLAVE / MRSIGNER, attestation servers, etc.). Required: Dial
+	// refuses without one. Its QuoteVerification follows the standard
+	// client: the deployment's base servers (ratls.DeploymentBase), always,
+	// plus any extras, and every one must confirm the vault's quote.
 	VaultPolicy *ratls.VerificationPolicy
 
 	// ClientCert supplies a static RA-TLS client certificate for mutual
@@ -837,6 +838,9 @@ type Client struct {
 
 // Dial opens an RA-TLS connection to a single vault.
 func Dial(ctx context.Context, reg VaultRegistration, opts DialOptions) (*Client, error) {
+	if opts.VaultPolicy == nil {
+		return nil, fmt.Errorf("vault %s: no VaultPolicy: a vault's quote is always verified", reg.Endpoint)
+	}
 	c := &Client{registration: reg, opts: opts}
 	if err := c.reconnect(ctx); err != nil {
 		return nil, err
@@ -875,11 +879,9 @@ func (c *Client) reconnect(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("vault %s: ratls dial: %w", c.registration.Endpoint, err)
 	}
-	if c.opts.VaultPolicy != nil {
-		if _, err := rc.VerifyCertificate(c.opts.VaultPolicy); err != nil {
-			rc.Close()
-			return fmt.Errorf("vault %s: ratls verify: %w", c.registration.Endpoint, err)
-		}
+	if _, err := rc.VerifyCertificate(c.opts.VaultPolicy); err != nil {
+		rc.Close()
+		return fmt.Errorf("vault %s: ratls verify: %w", c.registration.Endpoint, err)
 	}
 	c.conn = rc
 	return nil

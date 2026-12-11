@@ -15,6 +15,7 @@ func TestDialUsesTheConnectHook(t *testing.T) {
 	var gotHost string
 	var gotPort int
 	_, err := Dial(context.Background(), VaultRegistration{Endpoint: "vault.example:8443"}, DialOptions{
+		VaultPolicy: &ratls.VerificationPolicy{TEE: ratls.TeeTypeSGX},
 		Connect: func(host string, port int, _ *ratls.Options) (*ratls.Client, error) {
 			gotHost, gotPort = host, port
 			return nil, hookErr
@@ -25,5 +26,20 @@ func TestDialUsesTheConnectHook(t *testing.T) {
 	}
 	if gotHost != "vault.example" || gotPort != 8443 {
 		t.Errorf("hook got %s:%d", gotHost, gotPort)
+	}
+}
+
+// A vault's quote is always verified: Dial refuses without a VaultPolicy,
+// before it connects.
+func TestDialRefusesWithoutAPolicy(t *testing.T) {
+	connected := false
+	_, err := Dial(context.Background(), VaultRegistration{Endpoint: "vault.example:8443"}, DialOptions{
+		Connect: func(string, int, *ratls.Options) (*ratls.Client, error) {
+			connected = true
+			return nil, errors.New("should not connect")
+		},
+	})
+	if err == nil || connected {
+		t.Fatalf("Dial without a VaultPolicy: err=%v connected=%v", err, connected)
 	}
 }
