@@ -82,6 +82,12 @@ type Renewal struct {
 	// grant that differs (a carried key keeps both).
 	CarriedExportable *bool
 	CarriedKeyType    KeyType
+	// Narrow asks the vault to give the new generation the GRANT's policy
+	// instead of the carried one, which it accepts only if the grant's policy
+	// allows nothing the carried one did not. Needs a carried Policy and a
+	// Predecessor, and a vault listing CapabilityCarryNarrow. Send it only when
+	// EVERY target member lists that capability, so no member keeps another policy.
+	Narrow bool
 }
 
 // CapabilityGenerations is listed in VaultIdentity.Capabilities by a vault
@@ -90,6 +96,10 @@ type Renewal struct {
 // exportable flag and type. Trust a generation link only from
 // such a build, over a connection pinned to it.
 const CapabilityGenerations = "generations-v1"
+
+// CapabilityCarryNarrow is listed by a vault build that accepts Renewal.Narrow
+// (a carried key taking a narrower policy, never a wider one).
+const CapabilityCarryNarrow = "carry-narrow-v1"
 
 type renewalCreateKeyReq struct {
 	Handle            string          `json:"handle"`
@@ -102,6 +112,7 @@ type renewalCreateKeyReq struct {
 	KeyCheck          *KeyCheck       `json:"key_check,omitempty"`
 	CarriedExportable *bool           `json:"carried_exportable,omitempty"`
 	CarriedKeyType    KeyType         `json:"carried_key_type,omitempty"`
+	Narrow            bool            `json:"narrow,omitempty"`
 }
 
 // CreateKeyRenewal creates the next generation of a key under handle, with
@@ -113,6 +124,9 @@ func (c *Client) CreateKeyRenewal(ctx context.Context, handle string, material [
 	}
 	if len(r.Policy) != 0 && r.SourceBillingID == "" {
 		return 0, errors.New("vault: a carried policy needs the source billing id")
+	}
+	if r.Narrow && (len(r.Policy) == 0 || r.Predecessor == "") {
+		return 0, errors.New("vault: a narrowed renewal needs the carried policy and its predecessor")
 	}
 	if len(r.Policy) != 0 && (r.CarriedExportable == nil || r.CarriedKeyType == "") {
 		return 0, errors.New("vault: a carried policy needs the source key's exportable flag and type")
@@ -128,6 +142,7 @@ func (c *Client) CreateKeyRenewal(ctx context.Context, handle string, material [
 		KeyCheck:          r.KeyCheck,
 		CarriedExportable: r.CarriedExportable,
 		CarriedKeyType:    r.CarriedKeyType,
+		Narrow:            r.Narrow,
 	}
 	body, err := json.Marshal(map[string]any{"CreateKey": req})
 	if err != nil {
