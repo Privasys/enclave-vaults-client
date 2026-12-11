@@ -33,3 +33,17 @@ func TestANarrowedRenewalNeedsTheCarriedPolicyAndItsPredecessor(t *testing.T) {
 		}
 	}
 }
+
+func TestAllHaveCapabilityNeedsEveryMember(t *testing.T) {
+	with := VaultIdentity{MemberID: "a", Capabilities: []string{CapabilityGenerations, CapabilityCarryNarrow}}
+	without := VaultIdentity{MemberID: "b", Capabilities: []string{CapabilityGenerations}}
+	if !AllHaveCapability([]VaultIdentity{with, with}, CapabilityCarryNarrow) {
+		t.Error("every member lists it, but it was refused")
+	}
+	if AllHaveCapability([]VaultIdentity{with, without}, CapabilityCarryNarrow) {
+		t.Error("a mixed group passed")
+	}
+	if AllHaveCapability(nil, CapabilityCarryNarrow) {
+		t.Error("no members passed")
+	}
+}

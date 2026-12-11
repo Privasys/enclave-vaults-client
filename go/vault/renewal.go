@@ -328,3 +328,21 @@ func (c *Client) CanonicalPolicy(ctx context.Context, policy json.RawMessage) (j
 	}
 	return env.CanonicalPolicy.Policy, env.CanonicalPolicy.PD, nil
 }
+
+// AllHaveCapability reports whether every identity lists capability, and
+// there is at least one identity. A renewal narrows only when every target
+// member of the group lists CapabilityCarryNarrow: an older build drops the
+// unknown "narrow" field and keeps the carried, wider policy, so a mixed group
+// would leave members with different policies. Pass one identity per member,
+// each read over that member's own pinned connection.
+func AllHaveCapability(ids []VaultIdentity, capability string) bool {
+	if len(ids) == 0 {
+		return false
+	}
+	for _, id := range ids {
+		if !id.Has(capability) {
+			return false
+		}
+	}
+	return true
+}
