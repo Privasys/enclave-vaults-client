@@ -36,7 +36,7 @@ jobs:
           repository: Privasys/ra-tls-clients
           # v1.0.0, the version the CLI's release builds this client with,
           # pinned by commit (a tag can be moved).
-          ref: 5b5b20c2132397922cbb2d952c8f90622693f2aa
+          ref: 33e7ea7ae7d31df151ac09dd1e85b8b4a162aad7
           path: ra-tls-clients
 
       - name: Set up Go

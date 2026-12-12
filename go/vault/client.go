@@ -826,6 +826,16 @@ type DialOptions struct {
 	// "binding":{"members":[...]}, sorted, and
 	// each vault rebuilds the approval's text from it and its own state.
 	BindingMembers []string
+
+	// KeyExchange says which TLS key exchange the vault connection accepts.
+	// The zero value, ratls.KeyExchangePrefer, offers the hybrid
+	// post-quantum group first and still accepts a classical one;
+	// ratls.KeyExchangeRequireHybrid accepts only the hybrid group and fails
+	// with ratls.ErrClassicalKeyExchange otherwise. A caller presenting its
+	// own attested certificate (mutual RA-TLS) sets RequireHybrid; so may any
+	// caller that wants post-quantum key exchange only, such as the CLI.
+	// A Connect that tunnels through a manager may refuse RequireHybrid.
+	KeyExchange ratls.KeyExchange
 }
 
 // Client is an authenticated session against a single vault instance.
@@ -875,6 +885,7 @@ func (c *Client) reconnect(ctx context.Context) error {
 		GetClientCertificate: c.opts.GetClientCertificate,
 		ClientEvidence:       c.opts.ClientEvidence,
 		Attestation:          c.opts.Attestation,
+		KeyExchange:          c.opts.KeyExchange,
 	})
 	if err != nil {
 		return fmt.Errorf("vault %s: ratls dial: %w", c.registration.Endpoint, err)
