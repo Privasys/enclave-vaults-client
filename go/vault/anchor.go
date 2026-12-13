@@ -70,14 +70,15 @@ func (e *AnchorRefusedError) Error() string {
 func AnchorGenesisMaterial() []byte { return make([]byte, 40) }
 
 // NewAnchorPolicy is the only policy shape a vault accepts for an Anchor:
-// the one enclave tee holds the three anchor operations; with ownerPromote,
+// the enclave tee (and any release of it the owner later promotes) holds the
+// three anchor operations; with ownerPromote,
 // the owner may promote a new measurement of that enclave behind a WebAuthn
 // step-up; nothing else for anyone; Operations, Mutability and Owner
 // immutable, and no person may change any field.
 func NewAnchorPolicy(owner Principal, tee AttestationProfile, ownerPromote bool) KeyPolicy {
 	ops := []OperationRule{{
 		Ops:        []Operation{OpReadAnchor, OpAdvanceAnchor, OpSyncAnchor},
-		Principals: []PrincipalRef{RefTee(0)},
+		Principals: []PrincipalRef{RefAnyTee()},
 	}}
 	if ownerPromote {
 		ops = append(ops, OperationRule{
