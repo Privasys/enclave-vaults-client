@@ -97,7 +97,7 @@ const (
 	BindDeleteAfter BindingOp = "delete_after"
 	// BindRetireTee removes one enclave (an older release) from an anchor or
 	// an F5 derivation key; target: ProfileBindingDigest of the retired profile.
-	BindRetireTee BindingOp = "retire-tee"
+	BindRetireTee BindingOp = "retire_tee"
 )
 
 func (o BindingOp) valid() bool {
