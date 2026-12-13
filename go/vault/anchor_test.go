@@ -209,3 +209,18 @@ func TestAnchorPolicyShape(t *testing.T) {
 		t.Fatal("genesis length")
 	}
 }
+
+func TestF5DerivePolicyShape(t *testing.T) {
+	p := NewF5DerivePolicy(Principal{Oidc: &OidcPrincipal{Issuer: "https://privasys.id", Sub: "o"}}, AttestationProfile{Name: "av"}, true)
+	if len(p.Operations) != 2 || len(p.Operations[0].Ops) != 1 || p.Operations[0].Ops[0] != OpMac {
+		t.Fatalf("ops: %+v", p.Operations)
+	}
+	if !p.Operations[0].Principals[0].AnyTee || len(p.Mutability.Immutable) != 3 {
+		t.Fatalf("shape: %+v", p)
+	}
+	// The anchor policy is unchanged by building the F5 one.
+	a := NewAnchorPolicy(Principal{}, AttestationProfile{}, false)
+	if len(a.Operations[0].Ops) != 3 {
+		t.Fatal("anchor ops changed")
+	}
+}

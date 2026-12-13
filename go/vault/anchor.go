@@ -370,3 +370,16 @@ func (c *Client) RetireTee(ctx context.Context, handle string, teeIndex uint32) 
 	}
 	return 0, ErrUnexpectedResponse
 }
+
+// NewF5DerivePolicy is the one policy shape for an app's F5 derivation key
+// (an HmacSha256Key at apps.privasys.org/<app id hex>/f5/derive): the
+// enclave tee (and any release of it the owner later promotes) may only Mac;
+// with ownerPromote, the owner may promote a new measurement behind a
+// WebAuthn step-up; nothing else for anyone, not exportable; Operations,
+// Mutability and Owner immutable, and no person may change any field. The
+// vault never expires this key; old enclaves are retired with RetireTee.
+func NewF5DerivePolicy(owner Principal, tee AttestationProfile, ownerPromote bool) KeyPolicy {
+	p := NewAnchorPolicy(owner, tee, ownerPromote)
+	p.Operations[0].Ops = []Operation{OpMac}
+	return p
+}
