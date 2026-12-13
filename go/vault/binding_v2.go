@@ -95,13 +95,16 @@ const (
 	// BindDeleteAfter deletes the old key of a migration or upgrade, approved
 	// in the same tap as its successor's promote or creation (DeleteAfterTarget).
 	BindDeleteAfter BindingOp = "delete_after"
+	// BindRetireTee removes one enclave (an older release) from an anchor or
+	// an F5 derivation key; target: ProfileBindingDigest of the retired profile.
+	BindRetireTee BindingOp = "retire-tee"
 )
 
 func (o BindingOp) valid() bool {
 	switch o {
 	case BindCreate, BindPromote, BindExport, BindExportAssembled, BindIssuerCreate,
 		BindIssuerUpdate, BindIssuerDelete, BindUpdatePolicy, BindDelete, BindReshare,
-		BindDeleteAfter, BindUpdatePolicyFrom:
+		BindDeleteAfter, BindUpdatePolicyFrom, BindRetireTee:
 		return true
 	}
 	return false

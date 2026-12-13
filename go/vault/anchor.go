@@ -336,3 +336,37 @@ func MigrateAnchor(ctx context.Context, from, to *AnchorQuorum, handle string) (
 	}
 	return s, nil
 }
+
+// RetireTee removes enclave teeIndex (its position in GetPolicy's tees) from
+// an anchor or an F5 derivation key on this member. The owner's approval
+// binds op BindRetireTee with target ProfileBindingDigest of that profile;
+// a member whose tees[teeIndex] has another digest refuses it. Returns the
+// new policy version.
+func (c *Client) RetireTee(ctx context.Context, handle string, teeIndex uint32) (uint32, error) {
+	payload, err := json.Marshal(map[string]any{"RetireTee": map[string]any{
+		"handle": handle, "tee_index": teeIndex, "binding": c.bindingFor(ctx),
+	}})
+	if err != nil {
+		return 0, fmt.Errorf("marshal request: %w", err)
+	}
+	raw, err := c.sendRaw(ctx, payload)
+	if err != nil {
+		return 0, err
+	}
+	var env struct {
+		PolicyUpdated *struct {
+			PolicyVersion uint32 `json:"policy_version"`
+		} `json:"PolicyUpdated"`
+		Error *string `json:"Error"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return 0, fmt.Errorf("decode response: %w", err)
+	}
+	switch {
+	case env.PolicyUpdated != nil:
+		return env.PolicyUpdated.PolicyVersion, nil
+	case env.Error != nil:
+		return 0, &ErrVaultError{Message: *env.Error}
+	}
+	return 0, ErrUnexpectedResponse
+}
