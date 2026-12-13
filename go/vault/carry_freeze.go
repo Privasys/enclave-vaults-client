@@ -50,17 +50,25 @@ func (c *Client) FreezeForCarry(ctx context.Context, handle string, policyVersio
 	return 0, 0, ErrUnexpectedResponse
 }
 
-// SourceUnchanged reports whether every source member still holds the
-// policy version (and policy digest) the carry read, after the target was
-// written. Members are read with GetKeyInfo's policy_version and the
-// caller's digest function; any difference, or a member that cannot answer,
-// means ErrCarryChanged.
-func SourceUnchanged(read []uint32, after []uint32) error {
+// SourceState is one source member's policy as a carry saw it: its version
+// and the digest of its policy (PolicyDigestJSON of GetPolicyRaw). The digest
+// also catches a member restored or forked to another policy at the same
+// version.
+type SourceState struct {
+	Version uint32
+	Digest  string
+}
+
+// SourceUnchanged reports whether every source member still holds the policy
+// the carry read, after the target was written: the same version and the
+// same digest. Any difference, a member that cannot answer, or an empty read
+// is ErrCarryChanged.
+func SourceUnchanged(read []SourceState, after []SourceState) error {
 	if len(read) == 0 || len(read) != len(after) {
 		return ErrCarryChanged
 	}
 	for i := range read {
-		if read[i] != after[i] {
+		if read[i] != after[i] || read[i].Digest == "" {
 			return ErrCarryChanged
 		}
 	}

@@ -9,11 +9,18 @@ import (
 )
 
 func TestSourceUnchanged(t *testing.T) {
-	if err := SourceUnchanged([]uint32{5, 5, 5}, []uint32{5, 5, 5}); err != nil {
+	a := SourceState{5, "d1"}
+	if err := SourceUnchanged([]SourceState{a, a, a}, []SourceState{a, a, a}); err != nil {
 		t.Fatal(err)
 	}
-	// A narrowing on one member during the carry, a member missing, nothing read.
-	for _, c := range [][2][]uint32{{{5, 5, 5}, {5, 6, 5}}, {{5, 5, 5}, {5, 5}}, {{}, {}}} {
+	cases := [][2][]SourceState{
+		{{a, a, a}, {a, {6, "d2"}, a}}, // a narrowing on one member
+		{{a, a, a}, {a, {5, "dX"}, a}}, // same version, another policy
+		{{a, a, a}, {a, a}},            // a member missing
+		{{}, {}},                       // nothing read
+		{{{5, ""}}, {{5, ""}}},         // no digest
+	}
+	for _, c := range cases {
 		if err := SourceUnchanged(c[0], c[1]); !errors.Is(err, ErrCarryChanged) {
 			t.Fatalf("%v: %v", c, err)
 		}
