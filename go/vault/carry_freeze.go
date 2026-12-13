@@ -74,3 +74,36 @@ func SourceUnchanged(read []SourceState, after []SourceState) error {
 	}
 	return nil
 }
+
+// DiscardCarry removes a key this enclave just carried to handle, unused,
+// because the source changed during the carry (ErrCarryChanged). The vault
+// accepts it only for a carried key, from one of its enclaves, unused and at
+// most 15 minutes old, and leaves a tombstone: redo the carry to the next
+// generation, never to handle again.
+func (c *Client) DiscardCarry(ctx context.Context, handle string) error {
+	payload, err := json.Marshal(map[string]any{"DiscardCarry": map[string]any{"handle": handle}})
+	if err != nil {
+		return fmt.Errorf("marshal request: %w", err)
+	}
+	raw, err := c.sendRaw(ctx, payload)
+	if err != nil {
+		return err
+	}
+	var env struct {
+		KeyDeleted *json.RawMessage `json:"KeyDeleted"`
+		Error      *string          `json:"Error"`
+	}
+	if string(raw) == `"KeyDeleted"` {
+		return nil
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return fmt.Errorf("decode response: %w", err)
+	}
+	switch {
+	case env.KeyDeleted != nil:
+		return nil
+	case env.Error != nil:
+		return &ErrVaultError{Message: *env.Error}
+	}
+	return ErrUnexpectedResponse
+}
