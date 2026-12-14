@@ -211,13 +211,47 @@ func TestAnchorPolicyShape(t *testing.T) {
 	}
 }
 
+// The F5 derivation key's policy is the one agreed on 2026-12-12: the enclave
+// (AnyTee) may Mac and ExportKey, exactly, the export being what carries the
+// key at a group roll; the owner may only promote, behind a step-up; no
+// person may Mac or export; Operations, Mutability and Owner immutable, no
+// mutable field for anyone; created exportable.
 func TestF5DerivePolicyShape(t *testing.T) {
-	p := NewF5DerivePolicy(Principal{Oidc: &OidcPrincipal{Issuer: "https://privasys.id", Sub: "o"}}, AttestationProfile{Name: "av"}, true)
-	if len(p.Operations) != 2 || len(p.Operations[0].Ops) != 1 || p.Operations[0].Ops[0] != OpMac {
-		t.Fatalf("ops: %+v", p.Operations)
+	for _, promote := range []bool{true, false} {
+		p := NewF5DerivePolicy(Principal{Oidc: &OidcPrincipal{Issuer: "https://privasys.id", Sub: "o"}}, AttestationProfile{Name: "av"}, promote)
+		want := 1
+		if promote {
+			want = 2
+		}
+		if len(p.Operations) != want {
+			t.Fatalf("promote=%v rules: %+v", promote, p.Operations)
+		}
+		tee := p.Operations[0]
+		if len(tee.Ops) != 2 || tee.Ops[0] != OpMac || tee.Ops[1] != OpExportKey {
+			t.Fatalf("enclave ops: %+v", tee.Ops)
+		}
+		if len(tee.Principals) != 1 || !tee.Principals[0].AnyTee || len(tee.Requires) != 0 {
+			t.Fatalf("enclave rule: %+v", tee)
+		}
+		for _, r := range p.Operations {
+			for _, pr := range r.Principals {
+				if pr.AnyTee || pr.Tee != nil {
+					continue
+				}
+				// A person's rule: only the owner's promote, behind a step-up.
+				if !pr.Owner || len(r.Ops) != 1 || r.Ops[0] != OpPromoteProfile ||
+					len(r.Requires) != 1 || r.Requires[0].OidcStepUp == nil {
+					t.Fatalf("a person's rule beyond the owner's promote: %+v", r)
+				}
+			}
+		}
+		m := p.Mutability
+		if len(m.Immutable) != 3 || len(m.OwnerCan) != 0 || len(m.ManagerCan) != 0 {
+			t.Fatalf("mutability: %+v", m)
+		}
 	}
-	if !p.Operations[0].Principals[0].AnyTee || len(p.Mutability.Immutable) != 3 {
-		t.Fatalf("shape: %+v", p)
+	if !F5DeriveExportable {
+		t.Fatal("an F5 derivation key is created exportable, or it can never move group")
 	}
 	// The anchor policy is unchanged by building the F5 one.
 	a := NewAnchorPolicy(Principal{}, AttestationProfile{}, false)
