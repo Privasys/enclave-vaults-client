@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -222,5 +223,66 @@ func TestF5DerivePolicyShape(t *testing.T) {
 	a := NewAnchorPolicy(Principal{}, AttestationProfile{}, false)
 	if len(a.Operations[0].Ops) != 3 {
 		t.Fatal("anchor ops changed")
+	}
+}
+
+// vaultNormalise is the vault's normalise_policy (enclave-os-vault lib.rs):
+// a TTL of 0 becomes the default, one above the maximum the maximum, and TEE
+// hex is lower-cased. CanonicalPolicy refuses a policy this would change.
+func vaultNormalise(p KeyPolicy) KeyPolicy {
+	b, _ := json.Marshal(p)
+	var q KeyPolicy
+	_ = json.Unmarshal(b, &q)
+	if q.Lifecycle.TTLSeconds == 0 {
+		q.Lifecycle.TTLSeconds = DefaultKeyTTLSeconds
+	}
+	if q.Lifecycle.TTLSeconds > MaxKeyTTLSeconds {
+		q.Lifecycle.TTLSeconds = MaxKeyTTLSeconds
+	}
+	for _, pr := range q.Principals.Tees {
+		if pr.Tee == nil {
+			continue
+		}
+		for i := range pr.Tee.Measurements {
+			m := &pr.Tee.Measurements[i]
+			m.Mrenclave = strings.ToLower(m.Mrenclave)
+			if m.Tdx != nil {
+				m.Tdx.Mrtd = strings.ToLower(m.Tdx.Mrtd)
+				m.Tdx.Rtmr1 = strings.ToLower(m.Tdx.Rtmr1)
+				m.Tdx.Rtmr2 = strings.ToLower(m.Tdx.Rtmr2)
+			}
+		}
+		for i := range pr.Tee.RequiredOIDs {
+			pr.Tee.RequiredOIDs[i].Value = strings.ToLower(pr.Tee.RequiredOIDs[i].Value)
+		}
+	}
+	return q
+}
+
+// The anchor and F5 policies are built in the vault's stored form, so a
+// stored policy compares equal to the constructor's (CanonicalPolicy).
+func TestAnchorAndF5PoliciesAreInStoredForm(t *testing.T) {
+	owner := Principal{Oidc: &OidcPrincipal{Issuer: "https://privasys.id", Sub: "o"}}
+	tee := AttestationProfile{
+		Name: "av",
+		Measurements: []Measurement{{Tdx: &TdxMeasurement{
+			Mrtd: strings.Repeat("a1", 48), Rtmr1: strings.Repeat("b2", 48), Rtmr2: strings.Repeat("c3", 48),
+		}}},
+		RequiredOIDs:          []OidRequirement{{OID: "1.3.6.1.4.1.65230.4.2", Value: strings.Repeat("d4", 32)}},
+		AcceptableTCBStatuses: []string{},
+	}
+	for name, p := range map[string]KeyPolicy{
+		"anchor":         NewAnchorPolicy(owner, tee, true),
+		"anchor no-prom": NewAnchorPolicy(owner, tee, false),
+		"f5":             NewF5DerivePolicy(owner, tee, true),
+	} {
+		if p.Lifecycle.TTLSeconds != DefaultKeyTTLSeconds {
+			t.Fatalf("%s: ttl %d", name, p.Lifecycle.TTLSeconds)
+		}
+		a, _ := json.Marshal(p)
+		b, _ := json.Marshal(vaultNormalise(p))
+		if string(a) != string(b) {
+			t.Fatalf("%s: not in stored form\n built %s\nstored %s", name, a, b)
+		}
 	}
 }

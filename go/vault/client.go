@@ -411,6 +411,15 @@ type Mutability struct {
 	Immutable  []PolicyField `json:"immutable,omitempty"`
 }
 
+// The vault's key TTL bounds (enclave-os-vault types.rs): a policy with no
+// TTL is stored with DefaultKeyTTLSeconds, and one above MaxKeyTTLSeconds with
+// that maximum. A policy compared with a stored one (CanonicalPolicy) must
+// carry the TTL the vault stored.
+const (
+	DefaultKeyTTLSeconds uint64 = 30 * 24 * 60 * 60
+	MaxKeyTTLSeconds     uint64 = 90 * 24 * 60 * 60
+)
+
 // Lifecycle defines the key TTL and the auto-migrate opt-in.
 type Lifecycle struct {
 	TTLSeconds uint64 `json:"ttl_seconds,omitempty"`

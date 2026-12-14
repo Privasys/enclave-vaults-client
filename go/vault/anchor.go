@@ -90,11 +90,14 @@ func NewAnchorPolicy(owner Principal, tee AttestationProfile, ownerPromote bool)
 		})
 	}
 	t := tee
+	// The TTL the vault stores for a policy without one, so the policy is in
+	// stored form as built (the vault never expires an anchor or an F5 key).
 	return KeyPolicy{
 		Version:    1,
 		Principals: PrincipalSet{Owner: owner, Tees: []Principal{{Tee: &t}}},
 		Operations: ops,
 		Mutability: Mutability{Immutable: []PolicyField{FieldOperations, FieldMutability, FieldOwner}},
+		Lifecycle:  Lifecycle{TTLSeconds: DefaultKeyTTLSeconds},
 	}
 }
 
