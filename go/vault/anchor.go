@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 )
 
 // Anchor key type and operations.
@@ -198,6 +199,31 @@ func NewAnchorQuorum(n int, members []AnchorMember) (*AnchorQuorum, error) {
 	return q, nil
 }
 
+// memberResult is one member's answer to a fanned-out call.
+type memberResult struct {
+	state AnchorState
+	err   error
+}
+
+// fanOut calls every member at once, one goroutine each, and waits for all of
+// them, so a round costs one member's latency instead of the sum. The results
+// come back in member order, one per member, so each member's answer counts
+// exactly once, as with sequential calls.
+func (q *AnchorQuorum) fanOut(call func(AnchorMember) (AnchorState, error)) []memberResult {
+	out := make([]memberResult, len(q.Members))
+	var wg sync.WaitGroup
+	for i, m := range q.Members {
+		wg.Add(1)
+		go func(i int, m AnchorMember) {
+			defer wg.Done()
+			s, err := call(m)
+			out[i] = memberResult{state: s, err: err}
+		}(i, m)
+	}
+	wg.Wait()
+	return out
+}
+
 func (q *AnchorQuorum) check() error {
 	if q.R+q.W <= q.N || q.R < 1 || q.W < 1 || q.R > q.N || q.W > q.N {
 		return fmt.Errorf("anchor: R %d + W %d must exceed N %d", q.R, q.W, q.N)
@@ -214,8 +240,9 @@ func (q *AnchorQuorum) Load(ctx context.Context, handle string) (version uint64,
 	}
 	var synced []AnchorState
 	var behind []AnchorMember
-	for _, m := range q.Members {
-		s, err := m.ReadAnchor(ctx, handle)
+	results := q.fanOut(func(m AnchorMember) (AnchorState, error) { return m.ReadAnchor(ctx, handle) })
+	for i, m := range q.Members {
+		s, err := results[i].state, results[i].err
 		if err != nil {
 			var r *AnchorRefusedError
 			if errors.As(err, &r) && r.Code == "anchor_unsynced" {
@@ -257,8 +284,9 @@ func (q *AnchorQuorum) Advance(ctx context.Context, handle string, from uint64, 
 		return ErrAnchorMismatch
 	}
 	accepted, diverged := 0, false
-	for _, m := range q.Members {
-		s, err := m.AdvanceAnchor(ctx, handle, from, prev, next)
+	results := q.fanOut(func(m AnchorMember) (AnchorState, error) { return m.AdvanceAnchor(ctx, handle, from, prev, next) })
+	for _, res := range results {
+		s, err := res.state, res.err
 		if err == nil {
 			if s == want {
 				accepted++
@@ -289,8 +317,9 @@ func (q *AnchorQuorum) Repair(ctx context.Context, handle string, version uint64
 	}
 	want := AnchorState{Version: version, Hash: hash}
 	accepted, stale, conflict := 0, false, false
-	for _, m := range q.Members {
-		s, err := m.SyncAnchor(ctx, handle, want)
+	results := q.fanOut(func(m AnchorMember) (AnchorState, error) { return m.SyncAnchor(ctx, handle, want) })
+	for _, res := range results {
+		s, err := res.state, res.err
 		if err == nil {
 			if s == want {
 				accepted++

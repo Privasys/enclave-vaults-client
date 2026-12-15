@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeAnchor follows the vault's rules (enclave-os-vault anchor_state.rs).
@@ -318,5 +320,76 @@ func TestAnchorAndF5PoliciesAreInStoredForm(t *testing.T) {
 		if string(a) != string(b) {
 			t.Fatalf("%s: not in stored form\n built %s\nstored %s", name, a, b)
 		}
+	}
+}
+
+// slowAnchor delays every call and counts them, to show the quorum asks its
+// members at once and each exactly once.
+type slowAnchor struct {
+	*fakeAnchor
+	delay time.Duration
+	calls *int32
+}
+
+func (s slowAnchor) ReadAnchor(ctx context.Context, h string) (AnchorState, error) {
+	atomic.AddInt32(s.calls, 1)
+	time.Sleep(s.delay)
+	return s.fakeAnchor.ReadAnchor(ctx, h)
+}
+
+func (s slowAnchor) AdvanceAnchor(ctx context.Context, h string, from uint64, prev, next [32]byte) (AnchorState, error) {
+	atomic.AddInt32(s.calls, 1)
+	time.Sleep(s.delay)
+	return s.fakeAnchor.AdvanceAnchor(ctx, h, from, prev, next)
+}
+
+func (s slowAnchor) SyncAnchor(ctx context.Context, h string, st AnchorState) (AnchorState, error) {
+	atomic.AddInt32(s.calls, 1)
+	time.Sleep(s.delay)
+	return s.fakeAnchor.SyncAnchor(ctx, h, st)
+}
+
+func TestAnchorQuorumAsksMembersAtOnceAndCountsEachOnce(t *testing.T) {
+	ctx := context.Background()
+	const delay = 150 * time.Millisecond
+	var calls int32
+	fakes := []*fakeAnchor{{synced: true}, {synced: true}, {synced: true}}
+	members := make([]AnchorMember, len(fakes))
+	for i, f := range fakes {
+		members[i] = slowAnchor{fakeAnchor: f, delay: delay, calls: &calls}
+	}
+	q, err := NewAnchorQuorum(3, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var zero, h1 [32]byte
+	h1[0] = 1
+
+	start := time.Now()
+	if err := q.Advance(ctx, "a", 0, zero, h1); err != nil {
+		t.Fatal(err)
+	}
+	if el := time.Since(start); el >= 2*delay {
+		t.Fatalf("advance took %v: members were asked one after another", el)
+	}
+	if calls != 3 {
+		t.Fatalf("%d calls for 3 members", calls)
+	}
+
+	start = time.Now()
+	v, h, ok, err := q.Load(ctx, "a")
+	if err != nil || !ok || v != 1 || h != h1 {
+		t.Fatalf("load: %d %v %v %v", v, h, ok, err)
+	}
+	if el := time.Since(start); el >= 2*delay {
+		t.Fatalf("load took %v", el)
+	}
+
+	// W stays exact: with 2 of 3 down, an advance fails for want of a quorum.
+	fakes[1].down, fakes[2].down = true, true
+	var h2 [32]byte
+	h2[0] = 2
+	if err := q.Advance(ctx, "a", 1, h1, h2); !errors.Is(err, ErrAnchorQuorum) {
+		t.Fatalf("2 of 3 down: %v", err)
 	}
 }
