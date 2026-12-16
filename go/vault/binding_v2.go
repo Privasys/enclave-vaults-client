@@ -95,8 +95,8 @@ const (
 	// BindDeleteAfter deletes the old key of a migration or upgrade, approved
 	// in the same tap as its successor's promote or creation (DeleteAfterTarget).
 	BindDeleteAfter BindingOp = "delete_after"
-	// BindRetireTee removes one enclave (an older release) from an anchor or
-	// an F5 derivation key; target: ProfileBindingDigest of the retired profile.
+	// BindRetireTee removes one enclave (an older release) from an app's
+	// F5 derivation key; target: ProfileBindingDigest of the retired profile.
 	BindRetireTee BindingOp = "retire_tee"
 )
 
