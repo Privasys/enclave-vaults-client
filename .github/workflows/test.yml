@@ -28,6 +28,16 @@ jobs:
         with:
           path: enclave-vaults-client
 
+      # The vault's own copy is the source. Moving the pin is a deliberate step:
+      # take the new file and the new commit together, in one change.
+      - name: The vault vectors match the vault's own copy
+        env:
+          VAULT_COMMIT: 51ea2e3863cdbb6cdbf2475149f54c192ba58c6b
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/v2_vectors.json" \
+            "https://raw.githubusercontent.com/Privasys/enclave-os-mini/$VAULT_COMMIT/crates/enclave-os-vault/testdata/v2_vectors.json"
+          cmp "$RUNNER_TEMP/v2_vectors.json" enclave-vaults-client/go/vault/testdata/v2_vectors.json
+
       - name: Checkout ra-tls-clients (sibling for the go.mod replace)
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
