@@ -201,6 +201,7 @@ fn main() -> anyhow::Result<()> {
                 pinned_spki_sha256_hex: String::new(),
             }],
             required_oids: vec![],
+            acceptable_tcb_statuses: None, // Some(statuses) asks for a TCB check
             allowed_platform_ids: vec![],
         },
     )?;

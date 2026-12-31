@@ -210,18 +210,39 @@ pub enum AuditDecision {
 //  Principals & attestation
 // ----------------------------------------------------------------------
 
-/// One acceptable enclave / VM measurement.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Reads a `null` as the type's empty value: the vault writes `null` for an
+/// optional field that is not set.
+fn null_as_default<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// One acceptable enclave / VM measurement, in lower-case hex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Measurement {
+    /// SGX MRENCLAVE.
     Mrenclave(String),
-    Mrtd(String),
+    /// TDX: the TD firmware (`mrtd`) and the two registers that identify the
+    /// guest image. All three must match.
+    Tdx {
+        mrtd: String,
+        rtmr1: String,
+        rtmr2: String,
+    },
 }
 
 /// Pinned attestation verifier endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttestationServer {
     pub url: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub pinned_spki_sha256_hex: String,
 }
 
@@ -240,6 +261,12 @@ pub struct AttestationProfile {
     pub attestation_servers: Vec<AttestationServer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_oids: Vec<OidRequirement>,
+    /// The TCB statuses this profile asks for. `None` asks for no check; an
+    /// empty list asks for the secure floor (`UpToDate`, `SWHardeningNeeded`)
+    /// alone; a list, for the floor plus the statuses in it. Always written,
+    /// because `None` and an empty list are different policies.
+    #[serde(default)]
+    pub acceptable_tcb_statuses: Option<Vec<String>>,
     /// Hardware pinning (wire formats §14): lower-case hex platform identities
     /// as the attestation server reports them (Platform Instance ID, else
     /// PPID, else CHIP_ID). Empty = no hardware check, absent on the wire.
@@ -345,6 +372,11 @@ pub struct Mutability {
 pub struct Lifecycle {
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub ttl_seconds: u64,
+    /// The owner's standing consent to a new platform runtime: a profile the
+    /// platform stages that differs only in the runtime measurement is
+    /// accepted without the owner's approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_migrate_to_next_attestation_profile: bool,
 }
 
 /// The full per-key access policy.
@@ -381,7 +413,12 @@ pub struct KeyInfo {
     pub created_at: u64,
     pub expires_at: u64,
     pub policy_version: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Empty for a key without a public part.
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub public_key: Vec<u8>,
 }
 
@@ -1160,7 +1197,9 @@ impl Client {
         Ok(id)
     }
 
-    /// Read the current policy + version for a key.
+    /// Read the current policy + version for a key, to look at. A field this
+    /// client does not know is left out, so never build an update from it:
+    /// [`Client::update_policy_from`] starts from [`Client::get_policy_raw`].
     pub fn get_policy(&self, handle: &str) -> Result<(KeyPolicy, u32)> {
         match self.call(&VaultRequest::GetPolicy { handle })? {
             VaultResponse::Policy {
@@ -1876,6 +1915,36 @@ mod tests {
         );
         let back = serde_json::to_string(&p).unwrap();
         assert!(!back.contains("approval") && !back.contains("binding"));
+    }
+
+    // The vault writes null for a key without a public part.
+    #[test]
+    fn key_info_without_a_public_key_parses() {
+        let info = |public_key: &str| {
+            let raw = format!(
+                r#"{{"KeyInfo":{{"handle":"h","key_type":"RawShare","exportable":true,"created_at":1,"expires_at":2,"policy_version":3{public_key}}}}}"#
+            );
+            match serde_json::from_str(&raw).unwrap() {
+                VaultResponse::KeyInfo(i) => i.public_key,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(info(r#","public_key":null"#).is_empty());
+        assert!(info("").is_empty());
+        assert_eq!(info(r#","public_key":[4,5]"#), [4, 5]);
+    }
+
+    // No TCB check, the floor alone, and the floor plus a status are three
+    // different policies: each keeps its form.
+    #[test]
+    fn tcb_statuses_keep_their_three_forms() {
+        for form in ["null", "[]", r#"["ConfigurationNeeded"]"#] {
+            let raw = format!(
+                r#"{{"name":"n","measurements":[{{"Tdx":{{"mrtd":"a","rtmr1":"b","rtmr2":"c"}}}}],"attestation_servers":[],"acceptable_tcb_statuses":{form}}}"#
+            );
+            let p: AttestationProfile = serde_json::from_str(&raw).unwrap();
+            assert_eq!(serde_json::to_string(&p).unwrap(), raw);
+        }
     }
 
     #[test]

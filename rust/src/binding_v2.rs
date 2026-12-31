@@ -272,19 +272,13 @@ mod tests {
                 "{form}"
             );
         }
-        // This client's profile type does not read the whole stored form yet
-        // (a null pinned_spki_sha256_hex; no acceptable_tcb_statuses): the
-        // list is checked on the fields it has.
         let p: Value = serde_json::from_str(h["stored_form_pinned"].as_str().unwrap()).unwrap();
         let tee = &p["principals"]["tees"][0]["Tee"];
         let profile: crate::client::AttestationProfile =
-            serde_json::from_value(serde_json::json!({
-                "name": tee["name"],
-                "measurements": tee["measurements"],
-                "attestation_servers": [{"url": tee["attestation_servers"][0]["url"]}],
-                "allowed_platform_ids": tee["allowed_platform_ids"],
-            }))
-            .unwrap();
+            serde_json::from_value(tee.clone()).unwrap();
+        assert!(profile.attestation_servers[0]
+            .pinned_spki_sha256_hex
+            .is_empty());
         assert_eq!(
             profile.allowed_platform_ids,
             [
