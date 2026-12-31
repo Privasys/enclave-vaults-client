@@ -16,3 +16,7 @@
 pub mod binding_v2;
 pub mod client;
 pub mod shamir;
+
+/// The RA-TLS library this client is built on, for the verification policy
+/// that [`client::DialOptions::vault_policy`] needs.
+pub use ratls_client;

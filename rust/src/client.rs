@@ -645,8 +645,10 @@ pub struct DialOptions {
     /// a server sends. Not combined with `ca_cert_pem`.
     pub accept_development_fleet: bool,
 
-    /// RA-TLS verification policy. When `None`, quote verification is
-    /// skipped — only safe for local development.
+    /// RA-TLS verification policy: the build the vaults must run (pin
+    /// `mr_enclave`) and the attestation servers that must confirm the quote.
+    /// Required: without it nothing is dialled and [`Client::dial`] fails
+    /// with [`Error::Config`].
     pub vault_policy: Option<VerificationPolicy>,
 
     /// Static RA-TLS client certificate chain (DER, leaf first) for mutual
@@ -851,6 +853,13 @@ impl Client {
         let host = self.registration.host();
         let port = self.registration.port();
 
+        let Some(policy) = &self.opts.vault_policy else {
+            return Err(Error::Config(format!(
+                "vault {}: no vault_policy: a vault's quote is always verified",
+                self.registration.endpoint
+            )));
+        };
+
         let opts = self.opts.connect_options();
         let mutual = opts.client_cert_der.is_some();
         let mut conn = RaTlsClient::connect_with(host, port, opts).map_err(|e| {
@@ -862,10 +871,8 @@ impl Client {
             dial_error(what, host, port, &e)
         })?;
 
-        if let Some(policy) = &self.opts.vault_policy {
-            conn.verify_certificate(policy)
-                .map_err(|e| Error::Transport(format!("ratls verify {host}:{port}: {e}")))?;
-        }
+        conn.verify_certificate(policy)
+            .map_err(|e| Error::Transport(format!("ratls verify {host}:{port}: {e}")))?;
 
         Ok(conn)
     }
@@ -1556,6 +1563,27 @@ mod tests {
             ..Default::default()
         };
         assert!(opts.connect_options().accept_development_fleet);
+    }
+
+    /// A vault's quote is always verified: without a policy a dial is refused
+    /// before it connects, and so is the connection a request opens.
+    #[test]
+    fn a_dial_without_a_policy_is_refused_before_connecting() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut c = offline_client(&[]);
+        c.registration.endpoint = listener.local_addr().unwrap().to_string();
+
+        let dialled = Client::dial(c.registration.clone(), DialOptions::default());
+        let reconnected = c.send(b"{}").map(|_| ());
+        for r in [dialled.map(|_| ()), reconnected] {
+            match r {
+                Err(Error::Config(m)) => assert!(m.contains("no vault_policy"), "{m}"),
+                other => panic!("not refused for its missing policy: {other:?}"),
+            }
+        }
+        let e = listener.accept().unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock, "it connected");
     }
 
     /// A refused test platform vault has its own error, any other failure

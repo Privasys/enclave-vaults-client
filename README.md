@@ -75,6 +75,7 @@ The vault matches the caller against the OIDC principals each key's policy names
 ```go
 import (
     "context"
+    "encoding/hex"
     "fmt"
     "os"
 
@@ -87,7 +88,20 @@ func main() {
 
     // 1. Dial options shared by every vault in the constellation:
     //    the OIDC token source and the RA-TLS policy that pins the vault build.
-    var vaultPolicy *ratls.VerificationPolicy // expected MRENCLAVE, attestation server, ...
+    //    A dial without a policy is refused.
+    mrenclave, err := hex.DecodeString(os.Getenv("VAULT_MRENCLAVE"))
+    if err != nil {
+        panic(err)
+    }
+    servers, err := ratls.DeploymentBase(ratls.StaticToken(os.Getenv("ATTESTATION_JWT")))
+    if err != nil {
+        panic(err)
+    }
+    vaultPolicy := &ratls.VerificationPolicy{
+        TEE:               ratls.TeeTypeSGX,
+        MRENCLAVE:         mrenclave,
+        QuoteVerification: ratls.QuoteVerification{Base: servers},
+    }
     dial := vault.DialOptions{
         AuthToken:   vault.StaticToken(os.Getenv("PRIVASYS_ID_JWT")),
         VaultPolicy: vaultPolicy,
@@ -122,14 +136,37 @@ func main() {
 ## Rust quick start
 
 ```rust
+use std::sync::Arc;
+
 use vault_client::client::{
     AttestationProfile, AttestationServer, Client, Constellation, DialOptions, Measurement,
     StaticToken, VaultRegistration,
 };
+use vault_client::ratls_client::{
+    deployment_base, QuoteVerification, StaticToken as ServerToken, TeeType, VerificationPolicy,
+};
 
 fn main() -> anyhow::Result<()> {
-    // 1. Dial options shared by every vault (set vault_policy to pin the vault build).
-    let opts = || DialOptions {
+    // 1. Dial options shared by every vault: the OIDC token source and the
+    //    RA-TLS policy that pins the vault build. A dial without a policy is refused.
+    let mut mrenclave = [0u8; 32];
+    hex::decode_to_slice(std::env::var("VAULT_MRENCLAVE")?, &mut mrenclave)?;
+    let token = ServerToken(std::env::var("ATTESTATION_JWT")?);
+    let servers = deployment_base(Some(Arc::new(token))).map_err(anyhow::Error::msg)?;
+    let policy = VerificationPolicy {
+        tee: TeeType::Sgx,
+        mr_enclave: Some(mrenclave),
+        mr_signer: None,
+        mr_td: None,
+        measurement: None,
+        host_data: None,
+        expected_oids: vec![],
+        quote_verification: QuoteVerification::new(servers),
+        allow_debug_images: false,
+        allowed_platform_ids: vec![],
+    };
+    let opts = move || DialOptions {
+        vault_policy: Some(policy.clone()),
         auth: Some(Box::new(StaticToken(std::env::var("PRIVASYS_ID_JWT").unwrap_or_default()))),
         ..Default::default()
     };
@@ -145,7 +182,7 @@ fn main() -> anyhow::Result<()> {
         status: String::new(),
     };
     let cli = Client::dial(reg, opts())?;
-    let (sig, alg) = cli.sign("tenant42/release-signer/gen-2", b"payload to sign", &[])?;
+    let (sig, alg) = cli.sign("tenant42/release-signer/gen-2", b"payload to sign")?;
     println!("alg={alg} sig_len={}", sig.len());
 
     // 2b. Whole constellation.
@@ -160,6 +197,7 @@ fn main() -> anyhow::Result<()> {
                 pinned_spki_sha256_hex: String::new(),
             }],
             required_oids: vec![],
+            allowed_platform_ids: vec![],
         },
     )?;
     for r in &results {
