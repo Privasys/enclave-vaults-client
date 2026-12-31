@@ -811,7 +811,8 @@ type DialOptions struct {
 	// MRENCLAVE / MRSIGNER, attestation servers, etc.). Required: Dial
 	// refuses without one. Its QuoteVerification follows the standard
 	// client: the deployment's base servers (ratls.DeploymentBase), always,
-	// plus any extras, and every one must confirm the vault's quote.
+	// plus any extras, and every one must confirm the vault's quote. Take
+	// the MRENCLAVE from the published vault release (see Dial).
 	VaultPolicy *ratls.VerificationPolicy
 
 	// ClientCert supplies a static RA-TLS client certificate for mutual
@@ -868,6 +869,12 @@ type Client struct {
 }
 
 // Dial opens an RA-TLS connection to a single vault.
+//
+// Dial checks that the vault runs the build opts.VaultPolicy names; which
+// build that is, is the caller's decision. Compare it with the published
+// releases of github.com/Privasys/enclave-vaults first (mrenclave.txt): a value
+// taken unchecked from the platform, or from any other server, lets that server
+// choose what runs in the vault.
 func Dial(ctx context.Context, reg VaultRegistration, opts DialOptions) (*Client, error) {
 	if opts.VaultPolicy == nil {
 		return nil, fmt.Errorf("vault %s: no VaultPolicy: a vault's quote is always verified", reg.Endpoint)

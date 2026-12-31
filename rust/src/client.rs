@@ -647,6 +647,8 @@ pub struct DialOptions {
 
     /// RA-TLS verification policy: the build the vaults must run (pin
     /// `mr_enclave`) and the attestation servers that must confirm the quote.
+    /// Take that build from the published vault release (mrenclave.txt of
+    /// Privasys/enclave-vaults), never from an answer of the platform.
     /// Required: without it nothing is dialled and [`Client::dial`] fails
     /// with [`Error::Config`].
     pub vault_policy: Option<VerificationPolicy>,

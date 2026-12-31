@@ -171,6 +171,10 @@ type ReshareApproval struct {
 // returns the key AND a *ReshareCleanupError naming the vaults that still
 // hold the previous shares; check for it with errors.As before treating a
 // non-nil error as a failure.
+//
+// The builds of both groups come from the caller (HomeDial and TargetDial, and
+// TargetMrenclave). Check them against the published releases first (see Dial),
+// the target's above all: its vaults receive the fresh shares.
 func ReshareThresholdKey(ctx context.Context, p ReshareParams) (*ThresholdKey, error) {
 	// The old key, from its vaults.
 	homeTok := &swapToken{tok: p.HomeToken}

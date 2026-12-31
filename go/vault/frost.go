@@ -294,7 +294,9 @@ func closeAll(clients []*Client) {
 // the constellation by distributed key generation: no vault, and not this
 // client, ever holds the key. Any threshold of the vaults can sign. grant is
 // a key-creation grant for FrostEd25519, not exportable, bound to this
-// client as for CreateKey.
+// client as for CreateKey. The key is only as safe as the build the vaults run,
+// which con's dial options name: check it against the published releases first
+// (see Dial).
 func (con *Constellation) CreateThresholdKey(ctx context.Context, handle, grant string,
 	threshold int) (*ThresholdKey, error) {
 	vaults, clients, err := con.dialAll(ctx)

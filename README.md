@@ -88,7 +88,9 @@ func main() {
 
     // 1. Dial options shared by every vault in the constellation:
     //    the OIDC token source and the RA-TLS policy that pins the vault build.
-    //    A dial without a policy is refused.
+    //    A dial without a policy is refused. VAULT_MRENCLAVE comes from the
+    //    published vault release (mrenclave.txt of Privasys/enclave-vaults), never
+    //    from an answer of the platform.
     mrenclave, err := hex.DecodeString(os.Getenv("VAULT_MRENCLAVE"))
     if err != nil {
         panic(err)
@@ -149,6 +151,8 @@ use vault_client::ratls_client::{
 fn main() -> anyhow::Result<()> {
     // 1. Dial options shared by every vault: the OIDC token source and the
     //    RA-TLS policy that pins the vault build. A dial without a policy is refused.
+    //    VAULT_MRENCLAVE comes from the published vault release (mrenclave.txt of
+    //    Privasys/enclave-vaults), never from an answer of the platform.
     let mut mrenclave = [0u8; 32];
     hex::decode_to_slice(std::env::var("VAULT_MRENCLAVE")?, &mut mrenclave)?;
     let token = ServerToken(std::env::var("ATTESTATION_JWT")?);
