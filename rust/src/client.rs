@@ -43,6 +43,10 @@ pub enum Error {
     Registry(String),
     /// Connection or RA-TLS verification error talking to a vault.
     Transport(String),
+    /// The vault belongs to the Privasys test platform, and this client
+    /// accepts production only (see [`DialOptions::accept_development_fleet`]).
+    /// Nothing was sent to it.
+    TestPlatform(String),
     /// JSON encoding/decoding error.
     Codec(String),
     /// The vault returned `VaultResponse::Error(msg)`.
@@ -58,6 +62,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::Registry(s) => write!(f, "registry: {s}"),
             Error::Transport(s) => write!(f, "transport: {s}"),
+            Error::TestPlatform(s) => write!(f, "test platform: {s}"),
             Error::Codec(s) => write!(f, "codec: {s}"),
             Error::Vault(s) => write!(f, "vault error: {s}"),
             Error::UnexpectedResponse => write!(f, "vault returned unexpected response variant"),
@@ -627,8 +632,18 @@ pub struct DialOptions {
     pub auth: Option<Box<dyn AuthTokenSource>>,
 
     /// Optional PEM CA file used to verify the vault's outer TLS certificate
-    /// (in addition to RA-TLS quote checks).
+    /// (in addition to RA-TLS quote checks). Default: the embedded Privasys
+    /// production CA.
     pub ca_cert_pem: Option<String>,
+
+    /// Accepts the vaults of the Privasys test platform in addition to
+    /// production, as [`ConnectOptions::accept_development_fleet`] does. The
+    /// default is production only: a test platform vault is refused with
+    /// [`Error::TestPlatform`]. It widens the chain check and nothing else;
+    /// `vault_policy` applies either way. Set it only in a program meant for
+    /// the test platform, never from an environment variable or from anything
+    /// a server sends. Not combined with `ca_cert_pem`.
+    pub accept_development_fleet: bool,
 
     /// RA-TLS verification policy. When `None`, quote verification is
     /// skipped — only safe for local development.
@@ -655,6 +670,39 @@ pub struct DialOptions {
     /// connection that pins the MRENCLAVE. Empty: such requests are refused
     /// before anything is sent.
     pub binding_members: Vec<String>,
+}
+
+impl DialOptions {
+    /// The options of one connection. Challenge mode (the default): the
+    /// vault's evidence is requested after the handshake and bound to this
+    /// connection's exporter value. The client identity, when configured, is
+    /// presented in the handshake and proven by client evidence on demand.
+    fn connect_options(&self) -> ConnectOptions {
+        let mut opts = ConnectOptions {
+            ca_cert_pem: self.ca_cert_pem.clone(),
+            accept_development_fleet: self.accept_development_fleet,
+            ..ConnectOptions::default()
+        };
+        if let (Some(chain), Some(key)) = (&self.client_cert_der, &self.client_key_pkcs8) {
+            opts.client_cert_der = Some(chain.clone());
+            opts.client_key_pkcs8 = Some(key.clone());
+            if let Some(source) = &self.client_evidence {
+                let source = Arc::clone(source);
+                opts.client_evidence = Some(Box::new(move |req| source(req)));
+            }
+        }
+        opts
+    }
+}
+
+/// The error of a failed dial.
+fn dial_error(what: &str, host: &str, port: u16, e: &std::io::Error) -> Error {
+    let detail = format!("{what} {host}:{port}: {e}");
+    if ratls_client::is_test_platform(e) {
+        Error::TestPlatform(detail)
+    } else {
+        Error::Transport(detail)
+    }
 }
 
 /// Reads a `Policy` answer keeping the policy's bytes exactly as the vault
@@ -800,27 +848,10 @@ impl Client {
     }
 
     fn open_connection(&self) -> Result<RaTlsClient> {
-        let ca = self.opts.ca_cert_pem.as_deref();
         let host = self.registration.host();
         let port = self.registration.port();
 
-        // Challenge mode (the default): the vault's evidence is requested
-        // after the handshake and bound to this connection's exporter value.
-        // The client identity, when configured, is presented in the
-        // handshake and proven by client evidence on demand.
-        let mut opts = ConnectOptions {
-            ca_cert_pem: ca.map(str::to_string),
-            ..ConnectOptions::default()
-        };
-        if let (Some(chain), Some(key)) = (&self.opts.client_cert_der, &self.opts.client_key_pkcs8)
-        {
-            opts.client_cert_der = Some(chain.clone());
-            opts.client_key_pkcs8 = Some(key.clone());
-            if let Some(source) = &self.opts.client_evidence {
-                let source = Arc::clone(source);
-                opts.client_evidence = Some(Box::new(move |req| source(req)));
-            }
-        }
+        let opts = self.opts.connect_options();
         let mutual = opts.client_cert_der.is_some();
         let mut conn = RaTlsClient::connect_with(host, port, opts).map_err(|e| {
             let what = if mutual {
@@ -828,7 +859,7 @@ impl Client {
             } else {
                 "ratls dial"
             };
-            Error::Transport(format!("{what} {host}:{port}: {e}"))
+            dial_error(what, host, port, &e)
         })?;
 
         if let Some(policy) = &self.opts.vault_policy {
@@ -883,8 +914,9 @@ impl Client {
 
         // Retry once on transport error with a fresh connection.
         *guard = None;
-        *guard = Some(self.open_connection().map_err(|e| {
-            Error::Transport(format!("send failed ({first_err}); reconnect failed: {e}"))
+        *guard = Some(self.open_connection().map_err(|e| match e {
+            Error::TestPlatform(_) => e,
+            e => Error::Transport(format!("send failed ({first_err}); reconnect failed: {e}")),
         })?);
         guard
             .as_mut()
@@ -1509,6 +1541,34 @@ impl Constellation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The option reaches the connection's options, and the default is
+    /// production only.
+    #[test]
+    fn accept_development_fleet_reaches_the_connection() {
+        assert!(
+            !DialOptions::default()
+                .connect_options()
+                .accept_development_fleet
+        );
+        let opts = DialOptions {
+            accept_development_fleet: true,
+            ..Default::default()
+        };
+        assert!(opts.connect_options().accept_development_fleet);
+    }
+
+    /// A refused test platform vault has its own error, any other failure
+    /// the ordinary one.
+    #[test]
+    fn a_test_platform_vault_has_its_own_error() {
+        let refused = std::io::Error::other(ratls_client::TestPlatform);
+        let e = dial_error("ratls dial", "vault.example", 8443, &refused);
+        assert!(matches!(e, Error::TestPlatform(_)), "{e}");
+        let other = std::io::Error::other("connection reset");
+        let e = dial_error("ratls dial", "vault.example", 8443, &other);
+        assert!(matches!(e, Error::Transport(_)), "{e}");
+    }
 
     /// A carried policy goes to the target byte for byte, as the source
     /// returned it: key order and number forms included.
