@@ -44,6 +44,27 @@ func TestDialRefusesWithoutAPolicy(t *testing.T) {
 	}
 }
 
+// DialOptions.AcceptDevelopmentFleet reaches the connection's options; the
+// zero value is production only.
+func TestDialPassesAcceptDevelopmentFleet(t *testing.T) {
+	for _, opts := range []DialOptions{{}, {AcceptDevelopmentFleet: true}} {
+		want := opts.AcceptDevelopmentFleet
+		hookErr := errors.New("hook was used")
+		got := !want
+		opts.VaultPolicy = &ratls.VerificationPolicy{TEE: ratls.TeeTypeSGX}
+		opts.Connect = func(_ string, _ int, o *ratls.Options) (*ratls.Client, error) {
+			got = o.AcceptDevelopmentFleet
+			return nil, hookErr
+		}
+		if _, err := Dial(context.Background(), VaultRegistration{Endpoint: "vault.example:8443"}, opts); !errors.Is(err, hookErr) {
+			t.Fatalf("Dial did not go through the hook: %v", err)
+		}
+		if got != want {
+			t.Errorf("AcceptDevelopmentFleet %v reached the dial as %v", want, got)
+		}
+	}
+}
+
 // DialOptions.KeyExchange reaches the connection's options; the zero value
 // is the library's default, KeyExchangePrefer.
 func TestDialPassesTheKeyExchange(t *testing.T) {

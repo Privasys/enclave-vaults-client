@@ -34,9 +34,8 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: Privasys/ra-tls-clients
-          # v1.0.0, the version the CLI's release builds this client with,
-          # pinned by commit (a tag can be moved).
-          ref: 33e7ea7ae7d31df151ac09dd1e85b8b4a162aad7
+          # v2.0.0, pinned by commit (a tag can be moved).
+          ref: 4379584ce5d683e7526ba44b65f05ead46843e83
           path: ra-tls-clients
 
       - name: Set up Go

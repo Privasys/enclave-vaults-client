@@ -73,19 +73,20 @@ func main() {
 		holder  = flag.String("holder", "", "also read this holder_id's record on each member: head and statement count")
 		rules   = flag.Bool("rules", false, "also print each key's operation rules (ops, principal references, conditions)")
 		tees    = flag.Bool("tees", false, "also print the number of TEE principals, a SHA-256 per entry and the SHA-256 of the operation rules (no measurements)")
+		dev     = flag.Bool("accept-development-fleet", false, "also accept the vaults of the Privasys test platform (default: production only)")
 		hs      handles
 	)
 	flag.Var(&hs, "handle", "a key handle to read (repeatable)")
 	flag.Parse()
 	showRules, showTees = *rules, *tees
 	holderID = *holder
-	if err := run(*mre, *members, *attURL, *tcb, *refuse, hs); err != nil {
+	if err := run(*mre, *members, *attURL, *tcb, *refuse, *dev, hs); err != nil {
 		fmt.Fprintln(os.Stderr, "vaultprobe:", err)
 		os.Exit(1)
 	}
 }
 
-func run(mre, members, attURL, tcb, refuse string, hs []string) error {
+func run(mre, members, attURL, tcb, refuse string, dev bool, hs []string) error {
 	m, err := hex.DecodeString(mre)
 	if err != nil || len(m) != 32 {
 		return errors.New("-mrenclave must be 64 hex digits")
@@ -119,10 +120,13 @@ func run(mre, members, attURL, tcb, refuse string, hs []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	fmt.Println("vaultprobe at", time.Now().UTC().Format(time.RFC3339))
+	if dev {
+		fmt.Println("test platform accepted")
+	}
 	failed := false
 	for _, ep := range eps {
 		c, err := vault.Dial(ctx, vault.VaultRegistration{ID: ep, Endpoint: ep, Status: "probe"},
-			vault.DialOptions{AuthToken: vault.StaticToken(owner), VaultPolicy: policy})
+			vault.DialOptions{AuthToken: vault.StaticToken(owner), VaultPolicy: policy, AcceptDevelopmentFleet: dev})
 		if err != nil {
 			fmt.Printf("== %s: dial: %v\n", ep, err)
 			failed = true
@@ -135,7 +139,7 @@ func run(mre, members, attURL, tcb, refuse string, hs []string) error {
 		if holderID != "" {
 			readHolder(ctx, c, holderID)
 		}
-		if refuse != "" && !refusalCheck(ctx, c, ep, policy, owner, refuse) {
+		if refuse != "" && !refusalCheck(ctx, c, ep, policy, owner, refuse, dev) {
 			failed = true
 		}
 		c.Close()
@@ -227,7 +231,7 @@ func readKey(ctx context.Context, c *vault.Client, h string) {
 // is sent, and the run fails. The request goes over a second connection to the
 // same member, whose binding names that member as the attested connection
 // states it (the vault refuses a policy update without a binding).
-func refusalCheck(ctx context.Context, c *vault.Client, ep string, policy *ratls.VerificationPolicy, owner, h string) bool {
+func refusalCheck(ctx context.Context, c *vault.Client, ep string, policy *ratls.VerificationPolicy, owner, h string, dev bool) bool {
 	fmt.Printf("  -- refusal check on %s\n", h)
 	raw, before, err := c.GetPolicyRaw(ctx, h)
 	if err != nil {
@@ -250,7 +254,7 @@ func refusalCheck(ctx context.Context, c *vault.Client, ep string, policy *ratls
 		return false
 	}
 	uc, err := vault.Dial(ctx, vault.VaultRegistration{ID: ep, Endpoint: ep, Status: "probe"},
-		vault.DialOptions{AuthToken: vault.StaticToken(owner), VaultPolicy: policy, BindingMembers: []string{id.MemberID}})
+		vault.DialOptions{AuthToken: vault.StaticToken(owner), VaultPolicy: policy, BindingMembers: []string{id.MemberID}, AcceptDevelopmentFleet: dev})
 	if err != nil {
 		fmt.Printf("     FAIL (nothing sent): dial: %v\n", err)
 		return false

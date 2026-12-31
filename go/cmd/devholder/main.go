@@ -5,7 +5,7 @@
 // DEVELOPMENT ONLY: it lets the vault's holder support (wire formats §13) be
 // tested before a wallet holds an approval key. Its keys are ordinary files,
 // not secure hardware, so a holder it creates protects nothing; never use one
-// on a key that matters.
+// on a key that matters. It accepts the vaults of the Privasys test platform.
 //
 //	devholder init -state FILE
 //	    a root key (Ed25519) and one phone (P-256 approval and receive keys),
@@ -219,7 +219,7 @@ func withVaults(members, mre, attURL, tcb string, f func(context.Context, []conn
 	var ids []string
 	for _, ep := range eps {
 		c, err := vault.Dial(ctx, vault.VaultRegistration{ID: ep, Endpoint: ep, Status: "dev"},
-			vault.DialOptions{AuthToken: vault.StaticToken(owner), VaultPolicy: policy})
+			vault.DialOptions{AuthToken: vault.StaticToken(owner), VaultPolicy: policy, AcceptDevelopmentFleet: true})
 		if err != nil {
 			return fmt.Errorf("%s: %w", ep, err)
 		}
@@ -233,7 +233,7 @@ func withVaults(members, mre, attURL, tcb string, f func(context.Context, []conn
 	var cs []conn
 	for i, ep := range eps {
 		c, err := vault.Dial(ctx, vault.VaultRegistration{ID: ep, Endpoint: ep, Status: "dev"},
-			vault.DialOptions{AuthToken: vault.StaticToken(owner), VaultPolicy: policy, BindingMembers: ids})
+			vault.DialOptions{AuthToken: vault.StaticToken(owner), VaultPolicy: policy, BindingMembers: ids, AcceptDevelopmentFleet: true})
 		if err != nil {
 			return fmt.Errorf("%s: %w", ep, err)
 		}

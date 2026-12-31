@@ -793,7 +793,19 @@ type DialOptions struct {
 
 	// CACertPath is an optional PEM CA file used to verify the vault's
 	// outer TLS certificate (in addition to RA-TLS quote checks).
+	// Default: the embedded Privasys production CA.
 	CACertPath string
+
+	// AcceptDevelopmentFleet accepts the vaults of the Privasys test platform
+	// in addition to production, as ratls.Options.AcceptDevelopmentFleet does.
+	// The default is production only: a test platform vault is refused with
+	// ratls.ErrTestPlatform. It widens the chain check and nothing else; the
+	// quote is verified against VaultPolicy either way. Set it only in a
+	// program meant for the test platform, never from an environment variable
+	// or from anything a server sends. Not combined with CACertPath. Ignored
+	// when Connect goes through a container's manager; the manager's own
+	// setting applies.
+	AcceptDevelopmentFleet bool
 
 	// VaultPolicy is the RA-TLS verification policy (acceptable
 	// MRENCLAVE / MRSIGNER, attestation servers, etc.). Required: Dial
@@ -889,12 +901,13 @@ func (c *Client) reconnect(ctx context.Context) error {
 		connect = c.opts.Connect
 	}
 	rc, err := connect(c.registration.Host(), c.registration.Port(), &ratls.Options{
-		CACertPath:           c.opts.CACertPath,
-		ClientCert:           c.opts.ClientCert,
-		GetClientCertificate: c.opts.GetClientCertificate,
-		ClientEvidence:       c.opts.ClientEvidence,
-		Attestation:          c.opts.Attestation,
-		KeyExchange:          c.opts.KeyExchange,
+		CACertPath:             c.opts.CACertPath,
+		AcceptDevelopmentFleet: c.opts.AcceptDevelopmentFleet,
+		ClientCert:             c.opts.ClientCert,
+		GetClientCertificate:   c.opts.GetClientCertificate,
+		ClientEvidence:         c.opts.ClientEvidence,
+		Attestation:            c.opts.Attestation,
+		KeyExchange:            c.opts.KeyExchange,
 	})
 	if err != nil {
 		return fmt.Errorf("vault %s: ratls dial: %w", c.registration.Endpoint, err)
